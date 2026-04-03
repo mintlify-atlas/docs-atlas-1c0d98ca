@@ -1,0 +1,330 @@
+---
+title: "Frames and data"
+description: "The rs2::frame type hierarchy, frame lifetime and reference counting, accessing pixel data, and working with framesets and motion data."
+---
+
+All data delivered by librealsense2 — depth images, color images, IMU readings, point clouds — arrives as a `rs2::frame`. The frame system uses reference counting to manage memory safely and efficiently across threads.
+
+## Frame type hierarchy
+
+Every specialization extends `rs2::frame` through cast-safe inheritance:
+
+```
+rs2::frame                   (base — any frame from any stream)
+├── rs2::video_frame         (image with width, height, stride, pixel data)
+│   ├── rs2::depth_frame     (adds get_distance() in meters)
+│   └── rs2::disparity_frame (disparity representation, adds get_baseline())
+├── rs2::motion_frame        (IMU gyroscope/accelerometer data)
+├── rs2::pose_frame          (positional tracking data from T2xx)
+├── rs2::points              (3D point cloud vertices + texture coordinates)
+└── rs2::frameset            (composite of synchronized frames)
+```
+
+Use `frame.is<T>()` to check type and `frame.as<T>()` to cast:
+
+```cpp
+rs2::frame f = /* received from callback or pipeline */;
+
+if (f.is<rs2::depth_frame>()) {
+    auto depth = f.as<rs2::depth_frame>();
+    float dist = depth.get_distance(320, 240);
+}
+```
+
+---
+
+## rs2::frame (base class)
+
+Every frame carries metadata alongside its payload:
+
+| Method | Return type | Description |
+|---|---|---|
+| `get_timestamp()` | `double` | Frame timestamp in milliseconds. Domain depends on hardware capabilities; query with `get_frame_timestamp_domain()`. |
+| `get_frame_timestamp_domain()` | `rs2_timestamp_domain` | Which clock produced the timestamp (hardware, global, or time-of-arrival). |
+| `get_frame_number()` | `unsigned long long` | Monotonically increasing frame counter per stream. |
+| `get_data()` | `const void*` | Pointer to the raw frame payload buffer. |
+| `get_data_size()` | `int` | Byte size of the frame payload. |
+| `get_profile()` | `rs2::stream_profile` | The stream profile that produced this frame. |
+| `supports_frame_metadata(attr)` | `bool` | Whether a metadata attribute is available. |
+| `get_frame_metadata(attr)` | `rs2_metadata_type` | Read a metadata attribute value. |
+
+### Reading frame metadata
+
+Always check for support before querying metadata attributes — availability depends on device firmware and OS kernel support:
+
+```cpp
+if (frame.supports_frame_metadata(RS2_FRAME_METADATA_ACTUAL_EXPOSURE)) {
+    auto exposure = frame.get_frame_metadata(RS2_FRAME_METADATA_ACTUAL_EXPOSURE);
+    std::cout << "Exposure: " << exposure << " us\n";
+}
+
+if (frame.supports_frame_metadata(RS2_FRAME_METADATA_GAIN_LEVEL)) {
+    auto gain = frame.get_frame_metadata(RS2_FRAME_METADATA_GAIN_LEVEL);
+    std::cout << "Gain: " << gain << "\n";
+}
+```
+
+---
+
+## rs2::video_frame
+
+Extends `rs2::frame` with image dimensions and layout information.
+
+```cpp
+rs2::video_frame vf = frames.get_color_frame();
+
+int width  = vf.get_width();           // image width in pixels
+int height = vf.get_height();          // image height in pixels
+int stride = vf.get_stride_in_bytes(); // bytes per row (may include padding)
+int bpp    = vf.get_bits_per_pixel();  // bits per pixel
+int Bpp    = vf.get_bytes_per_pixel(); // bytes per pixel (bpp / 8)
+
+const uint8_t* data = reinterpret_cast<const uint8_t*>(vf.get_data());
+```
+
+### Accessing individual pixels
+
+For an RGB8 color frame:
+
+```cpp
+rs2::video_frame color = frames.get_color_frame();
+const uint8_t* pixels = reinterpret_cast<const uint8_t*>(color.get_data());
+int stride = color.get_stride_in_bytes();
+
+// Read the pixel at (x=100, y=50)
+int x = 100, y = 50;
+const uint8_t* px = pixels + y * stride + x * 3; // 3 bytes per pixel for RGB8
+uint8_t r = px[0], g = px[1], b = px[2];
+```
+
+In Python, use `numpy` to work with frame data as an array:
+
+```python
+import numpy as np
+
+color_frame = frames.get_color_frame()
+color_image = np.asanyarray(color_frame.get_data())
+# color_image.shape == (height, width, 3) for RGB8
+```
+
+---
+
+## rs2::depth_frame
+
+Extends `rs2::video_frame` with depth-specific accessors.
+
+### get_distance()
+
+Returns the metric depth in **meters** at a given pixel coordinate, incorporating the sensor's depth scale automatically:
+
+```cpp
+rs2::depth_frame depth = frames.get_depth_frame();
+
+int cx = depth.get_width()  / 2;
+int cy = depth.get_height() / 2;
+float dist_m = depth.get_distance(cx, cy); // 0.0 means invalid/no reading
+```
+
+### get_units()
+
+Returns the scaling factor from raw 16-bit values to meters. Equivalent to `depth_sensor::get_depth_scale()`:
+
+```cpp
+float scale = depth.get_units(); // e.g. 0.001 means 1 unit = 1 mm
+```
+
+### Iterating all depth pixels
+
+```cpp
+rs2::depth_frame depth = frames.get_depth_frame();
+const uint16_t* raw = reinterpret_cast<const uint16_t*>(depth.get_data());
+float scale = depth.get_units();
+int w = depth.get_width(), h = depth.get_height();
+
+for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+        uint16_t raw_val = raw[y * w + x];
+        float meters = raw_val * scale;
+        // meters == 0.0 indicates invalid measurement
+    }
+}
+```
+
+In Python:
+
+```python
+import numpy as np
+
+depth_frame = frames.get_depth_frame()
+depth_image = np.asanyarray(depth_frame.get_data())  # dtype uint16
+scale = depth_frame.get_units()
+depth_meters = depth_image * scale                    # float64 array in meters
+```
+
+---
+
+## rs2::motion_frame
+
+Delivers IMU data from gyroscope (`RS2_STREAM_GYRO`) and accelerometer (`RS2_STREAM_ACCEL`) streams.
+
+```cpp
+rs2::motion_frame motion = frame.as<rs2::motion_frame>();
+
+// For RS2_FORMAT_MOTION_XYZ32F streams (gyro or accel individually):
+rs2_vector data = motion.get_motion_data();
+// data.x, data.y, data.z in rad/s (gyro) or m/s² (accel)
+
+std::cout << "x=" << data.x
+          << " y=" << data.y
+          << " z=" << data.z << "\n";
+```
+
+For combined motion streams (`RS2_FORMAT_COMBINED_MOTION`, `RS2_STREAM_MOTION`):
+
+```cpp
+rs2_combined_motion combined = motion.get_combined_motion_data();
+// combined.accel: linear acceleration (m/s²)
+// combined.gyro: angular velocity (rad/s)
+```
+
+In Python:
+
+```python
+motion_frame = frames.first_or_default(rs.stream.gyro)
+if motion_frame and motion_frame.is_motion_frame():
+    motion_data = motion_frame.as_motion_frame().get_motion_data()
+    print(f"Gyro: x={motion_data.x:.4f}, y={motion_data.y:.4f}, z={motion_data.z:.4f} rad/s")
+```
+
+---
+
+## rs2::frameset
+
+A `frameset` is a composite frame containing one time-synchronized frame per active stream. The pipeline returns framesets from `wait_for_frames()`. You can also create framesets manually using `rs2::syncer`.
+
+### Extracting frames from a frameset
+
+```cpp
+rs2::frameset frames = pipe.wait_for_frames();
+
+// Typed convenience accessors
+rs2::depth_frame   depth   = frames.get_depth_frame();
+rs2::video_frame   color   = frames.get_color_frame();
+rs2::video_frame   ir      = frames.get_infrared_frame(1); // left IR (index 1)
+rs2::video_frame   ir2     = frames.get_infrared_frame(2); // right IR (index 2)
+rs2::video_frame   fisheye = frames.get_fisheye_frame();
+
+// Generic lookup by stream type
+rs2::frame any_depth = frames.first(RS2_STREAM_DEPTH);
+rs2::frame or_empty  = frames.first_or_default(RS2_STREAM_COLOR);
+
+// Iterate all frames in the set
+for (auto& f : frames) {
+    std::cout << f.get_profile().stream_name()
+              << " #" << f.get_frame_number() << "\n";
+}
+
+// Size of the frameset
+std::cout << "Frameset contains " << frames.size() << " frames\n";
+```
+
+---
+
+## Frame lifetime and reference counting
+
+`rs2::frame` is a **smart reference** to the underlying frame buffer. The buffer is owned exclusively by whoever holds the `rs2::frame` object — it will not be modified or freed while you hold it.
+
+Key behaviors:
+
+- **Move semantics**: moving a frame (`std::move`) transfers ownership without copying memory. Moving is the expected way to pass frames between threads.
+- **Copy semantics**: copying a frame calls `rs2_frame_add_ref()` internally to increment the reference count. The buffer is shared; only the ref count changes.
+- **Destruction**: when the last `rs2::frame` referencing a buffer is destroyed, the buffer is returned to librealsense's internal pool.
+- **`keep()`**: calling `frame.keep()` converts a reference-counted frame to a persistent one that is not automatically reclaimed, even after all `rs2::frame` objects are destroyed. Use this sparingly.
+
+<Warning>
+If you hold onto `rs2::frame` objects for longer than `1000 / fps` milliseconds, the internal frame pool fills up and the device may drop frames. The library logs these events at DEBUG severity.
+</Warning>
+
+### Moving frames between threads
+
+The recommended pattern for moving frames from a callback to a processing thread is `rs2::frame_queue`:
+
+```cpp
+rs2::frame_queue queue(10); // capacity 10
+
+sensor.start([&queue](rs2::frame f) {
+    queue.enqueue(std::move(f)); // O(1) — no memory copy
+});
+
+// On the processing thread:
+while (true) {
+    rs2::frame f = queue.wait_for_frame(); // blocks until a frame is available
+    auto depth = f.as<rs2::depth_frame>();
+    // process...
+}
+```
+
+Since `rs2::frame_queue` implements `operator()`, you can pass the queue directly to `sensor.start()`:
+
+```cpp
+rs2::frame_queue queue;
+sensor.start(queue); // equivalent to sensor.start([&queue](rs2::frame f){ queue.enqueue(std::move(f)); })
+```
+
+### Frame memory — zero copy guarantee
+
+librealsense avoids heap allocations once streaming is stable:
+
+- If no format conversion is required, `get_data()` returns a pointer directly into the kernel/driver buffer.
+- If conversion is needed (e.g., you requested `RS2_FORMAT_RGB8` and the device delivers YUY), librealsense stores the converted output in an internal pool buffer.
+- Filters and processing blocks always produce **new frames** from the pool rather than modifying the input — safe for concurrent multi-consumer use.
+
+---
+
+## Synchronizing multiple streams with rs2::syncer
+
+When using the low-level sensor API, use `rs2::syncer` to assemble time-coherent framesets from asynchronous streams:
+
+```cpp
+rs2::syncer sync(10); // queue capacity
+
+depth_sensor.open(depth_profile);
+color_sensor.open(color_profile);
+
+depth_sensor.start(sync);
+color_sensor.start(sync);
+
+while (true) {
+    rs2::frameset frameset = sync.wait_for_frames();
+    rs2::depth_frame depth = frameset.get_depth_frame();
+    rs2::video_frame color = frameset.get_color_frame();
+    // both frames are hardware-timestamp aligned
+}
+```
+
+<Note>
+The pipeline's `wait_for_frames()` uses synchronization internally. `rs2::syncer` is only needed when you manage sensors directly.
+</Note>
+
+---
+
+## Frame timestamp domains
+
+`get_frame_timestamp_domain()` tells you which clock produced the timestamp returned by `get_timestamp()`:
+
+| Domain | Description |
+|---|---|
+| `RS2_TIMESTAMP_DOMAIN_HARDWARE_CLOCK` | Device hardware clock (unmodified) |
+| `RS2_TIMESTAMP_DOMAIN_GLOBAL_TIME` | Host-corrected hardware timestamp, aligned to system clock — required for multi-device sync |
+| `RS2_TIMESTAMP_DOMAIN_SYSTEM_TIME` | Host time-of-arrival (fallback when hardware timestamps are unavailable) |
+
+```cpp
+rs2::frame f = frames.get_depth_frame();
+auto domain = f.get_frame_timestamp_domain();
+
+if (domain == RS2_TIMESTAMP_DOMAIN_HARDWARE_CLOCK) {
+    // Raw device clock — not synced to host
+} else if (domain == RS2_TIMESTAMP_DOMAIN_GLOBAL_TIME) {
+    // Corrected — safe for multi-sensor/multi-device comparison
+}
+```

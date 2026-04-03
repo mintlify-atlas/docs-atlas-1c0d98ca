@@ -1,0 +1,524 @@
+---
+title: "Frame types"
+description: "Frame class hierarchy for accessing depth, color, motion, and composite frame data from RealSense cameras."
+---
+
+All frame types inherit from `rs2::frame`. They are returned by `pipeline::wait_for_frames()`, sensor callbacks, and processing block outputs. Frames are reference-counted: when the last reference is released, the underlying buffer is returned to the device.
+
+<Tip>
+  Call `frame::keep()` on frames you want to hold beyond the next call to `wait_for_frames()`. Without it, the device may run out of buffers if your processing takes longer than the frame interval.
+</Tip>
+
+## rs2::frame
+
+```cpp
+class frame
+```
+
+Base class for all frame types. Provides access to raw data, timestamps, metadata, and stream identity.
+
+### get_data()
+
+```cpp
+const void* get_data() const
+```
+
+Returns a pointer to the raw frame data buffer. The layout depends on the stream format.
+
+**Returns** `const void*` — pointer to the beginning of frame data.
+
+### get_data_size()
+
+```cpp
+const int get_data_size() const
+```
+
+**Returns** `int` — total number of bytes in the frame buffer.
+
+### get_timestamp()
+
+```cpp
+double get_timestamp() const
+```
+
+Returns the frame timestamp in milliseconds. The SDK selects the most accurate timestamp source available:
+
+- Without metadata: host time-of-arrival (system epoch clock)
+- With metadata: hardware frame timestamp or global-corrected timestamp (toggle with `RS2_OPTION_GLOBAL_TIME_ENABLED`)
+
+**Returns** `double` — timestamp in milliseconds.
+
+### get_frame_timestamp_domain()
+
+```cpp
+rs2_timestamp_domain get_frame_timestamp_domain() const
+```
+
+Indicates which clock the timestamp comes from.
+
+**Returns** `rs2_timestamp_domain` — one of `RS2_TIMESTAMP_DOMAIN_HARDWARE_CLOCK`, `RS2_TIMESTAMP_DOMAIN_SYSTEM_TIME`, `RS2_TIMESTAMP_DOMAIN_GLOBAL_TIME`, or `RS2_TIMESTAMP_DOMAIN_TIME_OF_ARRIVAL`.
+
+### get_frame_number()
+
+```cpp
+unsigned long long get_frame_number() const
+```
+
+Returns the monotonically increasing frame counter since the device started.
+
+**Returns** `unsigned long long` — frame sequence number.
+
+### get_profile()
+
+```cpp
+stream_profile get_profile() const
+```
+
+Returns the stream profile associated with this frame, describing its type, format, and resolution.
+
+**Returns** `rs2::stream_profile` — the frame's stream profile.
+
+### keep()
+
+```cpp
+void keep()
+```
+
+Prevents the frame from being recycled after all C++ references are released. Call this to retain a frame across multiple `wait_for_frames()` calls.
+
+### get_frame_metadata()
+
+```cpp
+rs2_metadata_type get_frame_metadata(rs2_frame_metadata_value frame_metadata) const
+```
+
+Returns the value of a metadata attribute if supported.
+
+<ParamField path="frame_metadata" type="rs2_frame_metadata_value">
+  The metadata field to read (e.g., `RS2_FRAME_METADATA_EXPOSURE`).
+</ParamField>
+
+### supports_frame_metadata()
+
+```cpp
+bool supports_frame_metadata(rs2_frame_metadata_value frame_metadata) const
+```
+
+Returns `true` if the given metadata field is available for this frame.
+
+### is\<T\>() / as\<T\>()
+
+```cpp
+template<class T> bool is() const
+template<class T> T as() const
+```
+
+Checks whether this frame can be downcast to a derived type, or performs the cast.
+
+```cpp
+if (frame.is<rs2::depth_frame>()) {
+    auto depth = frame.as<rs2::depth_frame>();
+}
+```
+
+### apply_filter()
+
+```cpp
+frame apply_filter(filter_interface& filter)
+```
+
+Applies a filter to this frame and returns the result.
+
+---
+
+## rs2::video_frame
+
+```cpp
+class video_frame : public frame
+```
+
+Extends `frame` with image geometry information. Used for color, infrared, and other 2D image streams.
+
+```cpp
+video_frame(const frame& f)
+```
+
+Constructed by casting a base `frame`. The object will be invalid (evaluates to `false`) if the source frame is not a video frame.
+
+### get_width()
+
+```cpp
+int get_width() const
+```
+
+**Returns** `int` — image width in pixels.
+
+### get_height()
+
+```cpp
+int get_height() const
+```
+
+**Returns** `int` — image height in pixels.
+
+### get_stride_in_bytes()
+
+```cpp
+int get_stride_in_bytes() const
+```
+
+Returns the actual line width in memory in bytes. May be larger than `get_width() * get_bytes_per_pixel()` due to alignment padding.
+
+**Returns** `int` — stride in bytes.
+
+### get_bits_per_pixel()
+
+```cpp
+int get_bits_per_pixel() const
+```
+
+**Returns** `int` — number of bits per pixel.
+
+### get_bytes_per_pixel()
+
+```cpp
+int get_bytes_per_pixel() const
+```
+
+**Returns** `int` — number of bytes per pixel (shorthand for `get_bits_per_pixel() / 8`).
+
+---
+
+## rs2::depth_frame
+
+```cpp
+class depth_frame : public video_frame
+```
+
+Extends `video_frame` with depth-specific operations. Frames of type `RS2_FORMAT_Z16` are depth frames.
+
+```cpp
+depth_frame(const frame& f)
+```
+
+### get_distance()
+
+```cpp
+float get_distance(int x, int y) const
+```
+
+Returns the depth value at the given pixel coordinates in meters.
+
+<ParamField path="x" type="int">
+  Pixel x coordinate (column), zero-based.
+</ParamField>
+
+<ParamField path="y" type="int">
+  Pixel y coordinate (row), zero-based.
+</ParamField>
+
+**Returns** `float` — depth in meters. Returns `0` if depth is invalid at that pixel.
+
+### get_units()
+
+```cpp
+float get_units() const
+```
+
+Returns the scaling factor from raw depth units (as stored in `get_data()`) to meters.
+
+**Returns** `float` — depth in meters per one raw unit.
+
+---
+
+## rs2::motion_frame
+
+```cpp
+class motion_frame : public frame
+```
+
+Carries IMU data from gyroscope or accelerometer streams (`RS2_STREAM_GYRO`, `RS2_STREAM_ACCEL`).
+
+```cpp
+motion_frame(const frame& f)
+```
+
+### get_motion_data()
+
+```cpp
+rs2_vector get_motion_data() const
+```
+
+Returns the motion measurement as a 3D vector. Use for frames with format `RS2_FORMAT_MOTION_XYZ32F` from `RS2_STREAM_GYRO` or `RS2_STREAM_ACCEL`.
+
+**Returns** `rs2_vector` — struct with `x`, `y`, `z` float fields representing the measurement in sensor-specific units (rad/s for gyro, m/s² for accelerometer).
+
+### get_combined_motion_data()
+
+```cpp
+rs2_combined_motion get_combined_motion_data() const
+```
+
+Returns combined linear acceleration and angular velocity for `RS2_FORMAT_COMBINED_MOTION` / `RS2_STREAM_MOTION` frames.
+
+**Returns** `rs2_combined_motion` — struct containing both linear and angular components.
+
+---
+
+## rs2::pose_frame
+
+```cpp
+class pose_frame : public frame
+```
+
+Carries 6DoF pose data from T2xx tracking cameras.
+
+```cpp
+pose_frame(const frame& f)
+```
+
+### get_pose_data()
+
+```cpp
+rs2_pose get_pose_data() const
+```
+
+**Returns** `rs2_pose` — struct containing position, velocity, acceleration, rotation (quaternion), angular velocity, angular acceleration, and tracker confidence.
+
+---
+
+## rs2::frameset
+
+```cpp
+class frameset : public frame
+```
+
+A composite frame holding one synchronized frame per active stream. Returned by `pipeline::wait_for_frames()`.
+
+```cpp
+frameset(const frame& f)
+```
+
+### get_depth_frame()
+
+```cpp
+depth_frame get_depth_frame() const
+```
+
+Returns the first depth frame (`RS2_FORMAT_Z16`) in the set. Returns an empty (invalid) frame if none is found.
+
+**Returns** `rs2::depth_frame`
+
+### get_color_frame()
+
+```cpp
+video_frame get_color_frame(const size_t index = 0) const
+```
+
+Returns the first color frame. Falls back to an infrared frame with `RS2_FORMAT_RGB8` if no `RS2_STREAM_COLOR` frame is present.
+
+<ParamField path="index" type="size_t" default="0">
+  Stream index for disambiguating multiple color streams.
+</ParamField>
+
+**Returns** `rs2::video_frame`
+
+### get_infrared_frame()
+
+```cpp
+video_frame get_infrared_frame(const size_t index = 0) const
+```
+
+Returns the first infrared frame, or the frame at the specified stream index.
+
+<ParamField path="index" type="size_t" default="0">
+  Stream index. `0` returns the first available infrared frame regardless of index.
+</ParamField>
+
+**Returns** `rs2::video_frame`
+
+### get_fisheye_frame()
+
+```cpp
+video_frame get_fisheye_frame(const size_t index = 0) const
+```
+
+Returns the fisheye monochrome video frame at the given index.
+
+**Returns** `rs2::video_frame`
+
+### get_pose_frame()
+
+```cpp
+pose_frame get_pose_frame(const size_t index = 0) const
+```
+
+Returns the pose frame from a T2xx tracking sensor.
+
+**Returns** `rs2::pose_frame`
+
+### first_or_default()
+
+```cpp
+frame first_or_default(rs2_stream s, rs2_format f = RS2_FORMAT_ANY) const
+```
+
+Returns the first frame matching the stream type and optionally the format. Returns an empty frame if not found.
+
+<ParamField path="s" type="rs2_stream">
+  Stream type to search for.
+</ParamField>
+
+<ParamField path="f" type="rs2_format" default="RS2_FORMAT_ANY">
+  Format filter. `RS2_FORMAT_ANY` matches any format.
+</ParamField>
+
+**Returns** `rs2::frame` — first matching frame, or an invalid frame if none found.
+
+### first()
+
+```cpp
+frame first(rs2_stream s, rs2_format f = RS2_FORMAT_ANY) const
+```
+
+Same as `first_or_default()`, but throws `rs2::error` if no matching frame is found.
+
+### size()
+
+```cpp
+size_t size() const
+```
+
+**Returns** `size_t` — number of frames in the set.
+
+### foreach_rs()
+
+```cpp
+template<class T>
+void foreach_rs(T action) const
+```
+
+Iterates all frames, invoking `action` on each one.
+
+### Iteration
+
+`frameset` supports range-based `for` loops:
+
+```cpp
+for (auto&& frame : frames) {
+    // process each frame
+}
+```
+
+---
+
+## rs2::points
+
+```cpp
+class points : public frame
+```
+
+Carries a 3D point cloud generated by `rs2::pointcloud`. Each point corresponds to a depth pixel.
+
+```cpp
+points(const frame& f)
+```
+
+### get_vertices()
+
+```cpp
+const vertex* get_vertices() const
+```
+
+Returns a pointer to the array of 3D vertex positions.
+
+**Returns** `const rs2::vertex*` — array of `size()` vertices. Each `vertex` has `x`, `y`, `z` float fields in meters.
+
+### get_texture_coordinates()
+
+```cpp
+const texture_coordinate* get_texture_coordinates() const
+```
+
+Returns a pointer to the UV texture coordinate array, mapping each 3D point to a color image pixel.
+
+**Returns** `const rs2::texture_coordinate*` — array of `size()` coordinates. Each `texture_coordinate` has `u`, `v` float fields in `[0, 1]`.
+
+### export_to_ply()
+
+```cpp
+void export_to_ply(const std::string& fname, video_frame texture)
+```
+
+Exports the point cloud to a PLY file with optional texture.
+
+<ParamField path="fname" type="const std::string&">
+  Output file path (should have `.ply` extension).
+</ParamField>
+
+<ParamField path="texture" type="rs2::video_frame">
+  The color frame to embed as texture data in the PLY file.
+</ParamField>
+
+### size()
+
+```cpp
+size_t size() const
+```
+
+**Returns** `size_t` — number of 3D points in the point cloud.
+
+---
+
+## Helper structs
+
+```cpp
+struct vertex {
+    float x, y, z;
+    operator const float*() const { return &x; }
+};
+
+struct texture_coordinate {
+    float u, v;
+    operator const float*() const { return &u; }
+};
+```
+
+---
+
+## Usage example
+
+```cpp
+#include <librealsense2/rs.hpp>
+
+int main() {
+    rs2::pipeline pipe;
+    pipe.start();
+
+    while (true) {
+        rs2::frameset frames = pipe.wait_for_frames();
+
+        // Access depth data
+        rs2::depth_frame depth = frames.get_depth_frame();
+        float center_dist = depth.get_distance(
+            depth.get_width() / 2,
+            depth.get_height() / 2
+        );
+
+        // Access color data
+        rs2::video_frame color = frames.get_color_frame();
+        int w = color.get_width();
+        int h = color.get_height();
+        const uint8_t* data = static_cast<const uint8_t*>(color.get_data());
+
+        // Check for motion data
+        if (auto motion = frames.first_or_default(RS2_STREAM_GYRO)) {
+            rs2::motion_frame mf = motion.as<rs2::motion_frame>();
+            rs2_vector gyro = mf.get_motion_data();
+        }
+    }
+
+    pipe.stop();
+    return 0;
+}
+```

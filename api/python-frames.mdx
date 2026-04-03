@@ -1,0 +1,477 @@
+---
+title: "Python Frames API"
+description: "Reference for rs.frame, rs.video_frame, rs.depth_frame, rs.motion_frame, rs.frameset, rs.colorizer, rs.align, and NumPy conversion."
+---
+
+All data captured by a RealSense camera is delivered as **frame objects**. The frame hierarchy mirrors the C++ class hierarchy: every specialised frame type inherits from `rs.frame` and adds type-specific attributes.
+
+```
+rs.frame
+├── rs.video_frame          (width, height, stride)
+│   ├── rs.depth_frame      (get_distance)
+│   │   └── rs.disparity_frame
+│   └── rs.points           (point cloud vertices)
+├── rs.motion_frame         (accelerometer / gyroscope)
+├── rs.pose_frame           (T265 6-DoF pose)
+└── rs.frameset             (composite of synchronised frames)
+```
+
+---
+
+## rs.frame
+
+The base class for all frame types. Docstring: *"Base class for multiple frame extensions."*
+
+### get_data() / .data
+
+```python
+buf  = frame.get_data()         # BufData implementing the buffer protocol
+buf  = frame.data               # identical property alias
+```
+
+Returns a `BufData` object that implements the Python buffer protocol. Pass it directly to `np.asanyarray()` for zero-copy NumPy access.
+
+```python
+import numpy as np
+raw = np.asanyarray(frame.get_data())
+```
+
+The shape and dtype of the array depend on the frame type — see [Converting frames to NumPy](#converting-frames-to-numpy) below.
+
+### get_data_size()
+
+```python
+n_bytes = frame.get_data_size()  # int — total byte count of the frame buffer
+```
+
+### get_timestamp() / .timestamp
+
+```python
+ts_ms = frame.get_timestamp()   # float, milliseconds
+ts_ms = frame.timestamp         # property alias
+```
+
+Timestamp in milliseconds. The domain (hardware clock, system clock, etc.) is reported by `get_frame_timestamp_domain()`.
+
+### get_frame_timestamp_domain() / .frame_timestamp_domain
+
+```python
+domain = frame.get_frame_timestamp_domain()
+# rs.timestamp_domain.hardware_clock
+# rs.timestamp_domain.system_time
+# rs.timestamp_domain.global_time
+```
+
+### get_frame_number() / .frame_number
+
+```python
+n = frame.get_frame_number()    # int — monotonically increasing counter
+n = frame.frame_number          # property alias
+```
+
+### get_profile() / .profile
+
+```python
+profile = frame.get_profile()   # rs.stream_profile
+profile = frame.profile         # property alias
+
+print(profile.stream_type())    # e.g. rs.stream.depth
+print(profile.format())         # e.g. rs.format.z16
+print(profile.fps())            # e.g. 30
+```
+
+### get_frame_metadata()
+
+```python
+ts_sensor = frame.get_frame_metadata(rs.frame_metadata_value.sensor_timestamp)
+exp_us    = frame.get_frame_metadata(rs.frame_metadata_value.actual_exposure)
+```
+
+Queries per-frame metadata values. Use `supports_frame_metadata()` first to avoid exceptions:
+
+```python
+if frame.supports_frame_metadata(rs.frame_metadata_value.actual_exposure):
+    exposure = frame.get_frame_metadata(rs.frame_metadata_value.actual_exposure)
+```
+
+### keep()
+
+```python
+frame.keep()
+```
+
+Prevents the SDK from reclaiming the frame buffer when the pipeline moves to the next set of frames. Call this if you want to hold a frame longer than one iteration of the capture loop.
+
+### Type-casting (downcast)
+
+Pybind11 exposes `BIND_DOWNCAST` helpers for every subtype:
+
+```python
+if frame.is_depth_frame():
+    depth = frame.as_depth_frame()
+
+if frame.is_video_frame():
+    vf = frame.as_video_frame()
+
+if frame.is_motion_frame():
+    mf = frame.as_motion_frame()
+
+if frame.is_frameset():
+    fs = frame.as_frameset()
+```
+
+---
+
+## rs.video_frame
+
+Extends `rs.frame` with image geometry. Docstring: *"Extends the frame class with additional video related attributes and functions."*
+
+```python
+vf = frames.get_color_frame()    # returns rs.video_frame
+```
+
+### get_width() / get_height()
+
+```python
+w = vf.get_width()     # int — image width in pixels
+h = vf.get_height()    # int — image height in pixels
+w = vf.width           # property alias
+h = vf.height          # property alias
+```
+
+### get_stride_in_bytes()
+
+```python
+stride = vf.get_stride_in_bytes()   # int — actual row width in memory (bytes)
+stride = vf.stride_in_bytes         # property alias
+```
+
+Stride may be larger than `width × bytes_per_pixel` if the sensor pads rows for alignment.
+
+### get_bits_per_pixel() / get_bytes_per_pixel()
+
+```python
+bpp  = vf.get_bits_per_pixel()      # int — bits per pixel
+Bpp  = vf.get_bytes_per_pixel()     # int — bytes per pixel
+```
+
+---
+
+## rs.depth_frame
+
+Inherits from `rs.video_frame`. Docstring: *"Extends the video_frame class with additional depth related attributes and functions."*
+
+### get_distance(x, y)
+
+```python
+dist_m = depth_frame.get_distance(x, y)   # float — distance in metres
+```
+
+Returns the metric depth (in **metres**) at pixel `(x, y)`. This is the most convenient way to read depth values; it applies the sensor depth scale internally.
+
+<ParamField path="x" type="int">Horizontal pixel coordinate (column), 0-based.</ParamField>
+<ParamField path="y" type="int">Vertical pixel coordinate (row), 0-based.</ParamField>
+
+<ResponseField name="return" type="float">Distance to the scene at that pixel, in metres. Returns `0.0` for invalid (missing) depth.</ResponseField>
+
+```python
+frames = pipeline.wait_for_frames()
+depth  = frames.get_depth_frame()
+cx, cy = depth.get_width() // 2, depth.get_height() // 2
+print(f"Centre: {depth.get_distance(cx, cy):.3f} m")
+```
+
+### get_units()
+
+```python
+depth_scale = depth_frame.get_units()   # float — e.g. 0.001 for 1 mm per unit
+```
+
+The scale factor that converts raw 16-bit values from `get_data()` to metres. Equivalent to `depth_sensor.get_depth_scale()`.
+
+---
+
+## rs.motion_frame
+
+Carries IMU data from the accelerometer or gyroscope. Docstring: *"Extends the frame class with additional motion related attributes and functions."*
+
+### get_motion_data() / .motion_data
+
+```python
+motion = motion_frame.get_motion_data()
+motion = motion_frame.motion_data          # property alias
+
+print(motion.x, motion.y, motion.z)       # float, float, float
+```
+
+Returns an `rs2_vector` (accessed as `.x`, `.y`, `.z`) with the measured acceleration in m/s² (accelerometer) or angular velocity in rad/s (gyroscope).
+
+```python
+pipeline = rs.pipeline()
+config   = rs.config()
+config.enable_stream(rs.stream.accel)
+config.enable_stream(rs.stream.gyro)
+pipeline.start(config)
+
+frames    = pipeline.wait_for_frames()
+accel_frame = frames.first_or_default(rs.stream.accel).as_motion_frame()
+gyro_frame  = frames.first_or_default(rs.stream.gyro).as_motion_frame()
+
+accel = accel_frame.get_motion_data()
+gyro  = gyro_frame.get_motion_data()
+print(f"Accel: ({accel.x:.3f}, {accel.y:.3f}, {accel.z:.3f}) m/s²")
+print(f"Gyro:  ({gyro.x:.3f},  {gyro.y:.3f},  {gyro.z:.3f}) rad/s")
+pipeline.stop()
+```
+
+---
+
+## rs.frameset
+
+A time-synchronised composite of frames from all active streams. Returned by `pipeline.wait_for_frames()`.
+
+Note: the Python binding registers this class as `composite_frame` internally, but it is accessed as `rs.frameset` in all practical usage.
+
+### get_depth_frame()
+
+```python
+depth = frameset.get_depth_frame()   # rs.depth_frame or empty frame
+if not depth:
+    continue
+```
+
+Returns the first depth frame in the set, or an empty (falsy) frame if none is present.
+
+### get_color_frame()
+
+```python
+color = frameset.get_color_frame()            # default index 0
+color = frameset.get_color_frame(index=0)
+```
+
+Returns the first color frame, falling back to an IR frame if no dedicated color stream is active.
+
+### get_infrared_frame()
+
+```python
+ir_left  = frameset.get_infrared_frame(index=1)
+ir_right = frameset.get_infrared_frame(index=2)
+```
+
+### first_or_default()
+
+```python
+accel_frame = frameset.first_or_default(rs.stream.accel)
+accel_frame = frameset.first_or_default(rs.stream.accel, rs.format.motion_xyz32f)
+```
+
+Generic accessor: returns the first frame matching the given stream type and optional format, or an empty frame if not found.
+
+<ParamField path="s" type="rs.stream">The stream type to search for.</ParamField>
+<ParamField path="f" type="rs.format" default="rs.format.any">Optional format filter.</ParamField>
+
+### first()
+
+Like `first_or_default()` but raises `RuntimeError` if no matching frame exists.
+
+### Iteration
+
+`frameset` is iterable and indexable:
+
+```python
+for frame in frameset:
+    print(frame.get_profile().stream_type())
+
+print(len(frameset))          # number of frames
+frame = frameset[0]           # index access
+subset = frameset[0:2]        # slice
+```
+
+---
+
+## rs.colorizer
+
+Converts a `depth_frame` into a colour-mapped `video_frame` for visualisation.
+
+```python
+colorizer = rs.colorizer()           # default colour scheme (Jet)
+colorizer = rs.colorizer(color_scheme=2)  # WhiteToBlack
+```
+
+**Available colour schemes:**
+
+| Value | Name |
+|---|---|
+| 0 | Jet (default) |
+| 1 | Classic |
+| 2 | WhiteToBlack |
+| 3 | BlackToWhite |
+| 4 | Bio |
+| 5 | Cold |
+| 6 | Warm |
+| 7 | Quantized |
+| 8 | Pattern |
+
+### colorizer.colorize()
+
+```python
+color_depth = colorizer.colorize(depth_frame)   # returns rs.video_frame (RGB8)
+```
+
+```python
+import pyrealsense2 as rs
+import numpy as np
+
+pipeline   = rs.pipeline()
+colorizer  = rs.colorizer(0)   # Jet
+pipeline.start()
+
+frames      = pipeline.wait_for_frames()
+depth_frame = frames.get_depth_frame()
+colored     = colorizer.colorize(depth_frame)
+image       = np.asanyarray(colored.get_data())   # shape (H, W, 3), dtype uint8
+pipeline.stop()
+```
+
+---
+
+## rs.align
+
+Spatially aligns one stream to another so that corresponding pixels represent the same scene point. Internally reprojects frames using the stored extrinsics and intrinsics.
+
+```python
+align = rs.align(align_to)
+```
+
+<ParamField path="align_to" type="rs.stream">
+  The target stream. Pass `rs.stream.color` to warp the depth image into the color frame's coordinate system, or `rs.stream.depth` to warp a color image into the depth frame's coordinate system.
+</ParamField>
+
+### align.process()
+
+```python
+aligned_frames = align.process(frameset)   # returns rs.frameset
+```
+
+Returns a new frameset where all frames have been reprojected onto the `align_to` stream's pixel grid.
+
+```python
+import pyrealsense2 as rs
+import numpy as np
+
+pipeline = rs.pipeline()
+config   = rs.config()
+config.enable_stream(rs.stream.depth, 640, 480, rs.format.z16,  30)
+config.enable_stream(rs.stream.color, 640, 480, rs.format.bgr8, 30)
+pipeline.start(config)
+
+align = rs.align(rs.stream.color)   # align depth → color resolution
+
+try:
+    while True:
+        frames         = pipeline.wait_for_frames()
+        aligned        = align.process(frames)
+        depth_aligned  = aligned.get_depth_frame()   # now 640×480
+        color_frame    = aligned.get_color_frame()
+
+        if not depth_aligned or not color_frame:
+            continue
+
+        depth_image = np.asanyarray(depth_aligned.get_data())   # (480, 640) uint16
+        color_image = np.asanyarray(color_frame.get_data())     # (480, 640, 3) uint8
+finally:
+    pipeline.stop()
+```
+
+---
+
+## Converting frames to NumPy
+
+All frame types expose the buffer protocol. The SDK constructs the buffer descriptor based on the pixel format, so `np.asanyarray()` returns the correct shape and dtype automatically.
+
+```python
+import numpy as np
+
+depth_image = np.asanyarray(depth_frame.get_data())
+# ► shape: (H, W),      dtype: uint16
+# ► each value is raw depth in sensor units; multiply by get_units() for metres
+
+color_image = np.asanyarray(color_frame.get_data())
+# ► shape: (H, W, 3),   dtype: uint8  (BGR or RGB depending on format)
+
+ir_image    = np.asanyarray(ir_frame.get_data())
+# ► shape: (H, W),      dtype: uint8 (y8) or uint16 (y16)
+```
+
+<Note>
+Use `np.asanyarray()` rather than `np.array()`. The former avoids a copy when the input already satisfies the array interface, keeping memory overhead low during high-framerate capture.
+</Note>
+
+### Full depth + color capture example
+
+```python
+import pyrealsense2 as rs
+import numpy as np
+
+pipeline = rs.pipeline()
+config   = rs.config()
+config.enable_stream(rs.stream.depth, 640, 480, rs.format.z16,  30)
+config.enable_stream(rs.stream.color, 640, 480, rs.format.bgr8, 30)
+pipeline.start(config)
+
+colorizer = rs.colorizer()
+
+try:
+    while True:
+        frames      = pipeline.wait_for_frames()
+        depth_frame = frames.get_depth_frame()
+        color_frame = frames.get_color_frame()
+        if not depth_frame or not color_frame:
+            continue
+
+        # Raw arrays — zero copy
+        depth_raw   = np.asanyarray(depth_frame.get_data())        # (480,640)   uint16
+        color_bgr   = np.asanyarray(color_frame.get_data())        # (480,640,3) uint8
+        depth_color = np.asanyarray(colorizer.colorize(depth_frame).get_data())
+        #                                                           # (480,640,3) uint8  RGB
+
+        # Metric depth array (metres) — multiply raw values by depth scale
+        depth_scale = depth_frame.get_units()
+        depth_m     = depth_raw * depth_scale                      # float64 array
+
+        cx, cy = 320, 240
+        print(
+            f"Frame #{depth_frame.get_frame_number():5d}"
+            f"  ts={depth_frame.get_timestamp():.1f} ms"
+            f"  centre={depth_frame.get_distance(cx, cy):.3f} m"
+        )
+finally:
+    pipeline.stop()
+```
+
+---
+
+## rs.stream_profile
+
+Every frame's `get_profile()` returns an `rs.stream_profile` (or a subclass) with metadata about the stream configuration.
+
+```python
+profile = frame.get_profile()
+
+profile.stream_type()     # rs.stream enum value
+profile.stream_index()    # int
+profile.format()          # rs.format enum value
+profile.fps()             # int — configured frame rate
+profile.stream_name()     # str — human-readable name
+profile.is_default()      # bool — True if this is the default profile
+```
+
+For video streams, cast to `rs.video_stream_profile` for resolution and intrinsics:
+
+```python
+vsp = profile.as_video_stream_profile()
+print(vsp.width(), vsp.height())     # e.g. 640, 480
+intrinsics = vsp.get_intrinsics()
+print(intrinsics.fx, intrinsics.fy)  # focal lengths
+print(intrinsics.ppx, intrinsics.ppy)  # principal point
+```

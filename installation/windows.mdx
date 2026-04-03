@@ -1,0 +1,181 @@
+---
+title: "Install on Windows"
+description: "Install librealsense on Windows 10 or Windows 11 using the prebuilt installer or build from source with CMake and Visual Studio."
+---
+
+<Warning>
+  Due to the USB 3.0 translation layer between native hardware and virtual machines, the librealsense team does not recommend or support installation in a VM.
+</Warning>
+
+## Supported platforms
+
+- Windows 10 (Build 15063 or later; 17763+ recommended)
+- Windows 11
+
+Connect your RealSense camera to a USB 3.0 port. After plugging it in, it should appear under **Imaging Devices** in Device Manager.
+
+---
+
+<Tabs>
+  <Tab title="Prebuilt installer (recommended)">
+
+The prebuilt installer is the fastest way to get the RealSense SDK and tools running on Windows.
+
+<Steps>
+  <Step title="Download the installer">
+    Go to the [latest stable release](https://github.com/realsenseai/librealsense/releases/latest) on GitHub, navigate to the **Assets** section, and download **RealSense.SDK.exe**.
+
+    To use only the RealSense Viewer without installing the full SDK, download **Intel.RealSense.Viewer.exe** from the same Assets section.
+  </Step>
+
+  <Step title="Run the installer">
+    Run `RealSense.SDK.exe` and follow the installation steps:
+
+    1. Accept the Apache 2.0 license agreement.
+    2. Select the components to install — the SDK includes the RealSense Viewer and development packages for C++, C#, Python, and other languages.
+    3. Approve adding shortcuts to your desktop.
+    4. Review the installation summary, then click **Install**.
+  </Step>
+
+  <Step title="Launch the RealSense Viewer">
+    After installation, open **RealSense Viewer** from the desktop shortcut or Start menu. Connect your camera and verify the depth stream appears.
+  </Step>
+
+  <Step title="Run the samples (optional)">
+    Open the **RealSense Samples** solution from the desktop shortcut, then press `F5` to compile and run the demo applications.
+  </Step>
+</Steps>
+
+  </Tab>
+  <Tab title="Build from source">
+
+Build from source when you need to customize the SDK, enable specific CMake flags, or integrate librealsense into your own build system.
+
+### Prerequisites
+
+- [CMake v3.10+](https://cmake.org/download/)
+- Visual Studio 2019 or later (MSVC 2015 and older are not compatible with the required C++14 feature set)
+
+<Steps>
+  <Step title="Clone the repository">
+    ```bat
+    git clone https://github.com/realsenseai/librealsense.git
+    cd librealsense
+    ```
+  </Step>
+
+  <Step title="Configure with CMake">
+    Create a build directory and run CMake:
+
+    ```bat
+    mkdir build
+    cd build
+    cmake .. -DBUILD_EXAMPLES=ON
+    ```
+
+    CMake will generate a Visual Studio solution (`.sln`) in the `build` directory. Open it in Visual Studio.
+
+    <Note>
+      Check `BUILD_EXAMPLES` in CMake if you want to compile the librealsense sample applications.
+    </Note>
+
+    <Note>
+      If multiple Windows SDK versions are installed, CMake automatically selects the latest. If automatic selection fails, manually retarget the solution in Visual Studio: right-click the solution → **Retarget Solution** → choose the correct SDK version.
+    </Note>
+  </Step>
+
+  <Step title="Build the solution">
+    Open the generated `.sln` file in Visual Studio, select your target configuration (**Debug** or **Release**), and build the solution (`Ctrl+Shift+B` or **Build → Build Solution**).
+
+    Alternatively, build from the command line:
+
+    ```bat
+    cmake --build . --config Release
+    ```
+  </Step>
+</Steps>
+
+  </Tab>
+</Tabs>
+
+---
+
+## Enabling frame metadata
+
+Frame metadata is an advanced capability that provides per-frame attributes such as timestamps, exposure, and gain values.
+
+### Prerequisites
+
+- Windows 10 Build 15063 or later (verify with `winver`)
+- Windows SDK 10.0.10586 or later
+- Administrator privileges
+
+### Install WinSDK
+
+1. Open **Control Panel** → **Programs and Features**.
+2. Double-click **Microsoft Visual Studio** and select **Modify**.
+3. Verify that SDK version 10.0.10586 or later is listed. Install it if missing.
+
+### Update the registry
+
+Windows requires a dedicated registry entry for each connected RealSense device to enable metadata. Run the automation script each time a new device is connected.
+
+<Steps>
+  <Step title="Launch PowerShell as administrator">
+    Open **PowerShell** with administrator privileges and navigate to the librealsense scripts directory:
+
+    ```powershell
+    cd <path-to-librealsense>
+    ```
+  </Step>
+
+  <Step title="Run the metadata script">
+    ```powershell
+    .\scripts\realsense_metadata_win10.ps1
+    ```
+
+    Supported parameters:
+
+    | Parameter | Effect |
+    |-----------|--------|
+    | `-op install` | Adds registry keys for currently connected RealSense devices (default) |
+    | `-op install_all` | Adds keys for all RealSense devices ever logged in the registry |
+    | `-op remove` | Removes registry keys for currently connected devices |
+    | `-op remove_all` | Removes keys for all RealSense devices in the registry |
+
+    If you see `cannot be loaded because running scripts is disabled on this system`, run:
+
+    ```powershell
+    Set-ExecutionPolicy RemoteSigned
+    ```
+
+    Answer `Y`, then rerun the script.
+
+    <Warning>
+      Registry keys are device-unique. You must run the script each time a new RealSense device is connected to the PC.
+    </Warning>
+  </Step>
+</Steps>
+
+### Compile with metadata support
+
+During compilation, the library automatically detects the installed WinSDK version and enables or disables metadata accordingly. If your WinSDK does not expose metadata, you will see:
+
+```
+Librealsense notification: Featuring UVC Metadata requires WinSDK 10.0.10586.0 toolset.
+The library will be compiled without the metadata support!
+```
+
+To enforce metadata support and fail the build if the WinSDK version is incompatible, set the `ENFORCE_METADATA` flag in CMake:
+
+```bat
+cmake .. -DENFORCE_METADATA=ON
+```
+
+---
+
+## Troubleshooting
+
+| Error | Cause | Fix |
+|-------|-------|-----|
+| Camera not recognized by the SDK | Desktop app camera access is disabled | Go to **Settings → Privacy → Camera** and enable "Allow desktop apps to access your camera" |

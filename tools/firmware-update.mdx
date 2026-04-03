@@ -1,0 +1,190 @@
+---
+title: "Firmware Update"
+description: "Update RealSense camera firmware using the RealSense Viewer GUI or the rs-fw-update command-line tool."
+---
+
+Keeping camera firmware up to date ensures access to the latest bug fixes, performance improvements, and new features. RealSense cameras can be updated through two methods: the graphical RealSense Viewer, or the `rs-fw-update` command-line tool.
+
+## Finding the current firmware version
+
+Before updating, check what firmware version is already installed.
+
+<Tabs>
+  <Tab title="rs-enumerate-devices">
+    ```bash
+    rs-enumerate-devices -S
+    ```
+    Example output:
+    ```
+    Device Name                   Serial Number       Firmware Version
+    Intel RealSense D415          725112060411        05.12.02.100
+    Device info:
+        Name                          :     Intel RealSense D415
+        Serial Number                 :     725112060411
+        Firmware Version              :     05.12.02.100
+        Recommended Firmware Version  :     05.12.02.100
+    ```
+  </Tab>
+  <Tab title="rs-fw-update">
+    ```bash
+    rs-fw-update -l
+    ```
+    Example output:
+    ```
+    Connected devices:
+    1) [USB] Intel RealSense D435IF s/n 038322070306, update serial number: 039223050231, firmware version: 5.15.1
+    2) [USB] Intel RealSense D585S s/n 353322320541, update serial number: 353322320541, firmware version: 0.5.8784.3406, SMCU firmware version: 0.0.2.0
+    ```
+  </Tab>
+</Tabs>
+
+## Getting firmware files
+
+Download the latest signed firmware for D400-series cameras from the [Intel Download Center](https://downloadcenter.intel.com/download/28870/Latest-Firmware-for-Intel-RealSense-D400-Product-Family?product=128255).
+
+The download is a `.zip` archive. Extract it to find a `.bin` file with a name following the pattern:
+
+```
+Signed_Image_UVC_<firmware_version>.bin
+```
+
+For example: `Signed_Image_UVC_5_15_1_0.bin`
+
+<Note>
+  You can also check the [GitHub SW releases page](https://github.com/realsenseai/librealsense/releases) and the [RealSense FW releases page](https://dev.realsenseai.com/docs/firmware-updates) for the most recently published versions.
+</Note>
+
+## Method 1: RealSense Viewer (GUI)
+
+The RealSense Viewer can notify you of available updates and apply them through a guided interface.
+
+<Steps>
+  <Step title="Open the RealSense Viewer">
+    Launch `realsense-viewer` and wait for the camera to appear in the device list.
+  </Step>
+  <Step title="Stop all active streams">
+    Deactivate any running streams for the device you want to update. The camera must be idle during the update.
+  </Step>
+  <Step title="Check for updates">
+    The viewer checks automatically when the device connects. You can also click **Check for updates** in the device panel at any time.
+
+    - **Online mode:** The viewer downloads and applies the recommended firmware version automatically.
+    - **Offline mode:** The viewer uses a bundled recommended version compiled into the library. You can also provide a local `.bin` file.
+  </Step>
+  <Step title="Apply the update">
+    Click **Update** and wait for the progress indicator to reach 100%. Do not disconnect the camera during this process.
+  </Step>
+  <Step title="Wait for reconnection">
+    The camera will reboot and reconnect automatically. The new firmware version will appear in the device panel.
+  </Step>
+</Steps>
+
+<Warning>
+  Do not run any other RealSense application (including other viewer instances or the `rs-fw-update` CLI) while the viewer is applying a firmware update.
+</Warning>
+
+## Method 2: rs-fw-update (CLI)
+
+`rs-fw-update` is a console application for updating camera firmware from the command line — useful in headless environments, automated pipelines, or scripted deployments.
+
+### Standard update
+
+<Steps>
+  <Step title="List connected devices">
+    ```bash
+    rs-fw-update -l
+    ```
+    Note the serial number of the device you want to update.
+  </Step>
+  <Step title="Update a specific device">
+    Provide the serial number with `-s` and the firmware file path with `-f`:
+    ```bash
+    rs-fw-update -s 038322070306 -f Signed_Image_UVC_5_15_1_0.bin
+    ```
+    Expected output:
+    ```
+    Search for device with serial number: 038322070306
+
+    Updating device FW:
+    [USB] Intel RealSense D435IF s/n 038322070306, update serial number: 039223050231, firmware version: 5.15.1
+
+    Firmware update started. Please don't disconnect device!
+
+    Firmware update progress: 100[%]
+
+    Firmware update done
+
+    Waiting for device to reconnect...
+
+    Device 038322070306 successfully updated to FW: 5.15.1
+    ```
+  </Step>
+</Steps>
+
+<Tip>
+  If only one camera is connected, you can omit the `-s` flag:
+  ```bash
+  rs-fw-update -f Signed_Image_UVC_5_15_1_0.bin
+  ```
+</Tip>
+
+### Recovery mode
+
+If a camera enters recovery mode (for example, due to an interrupted update), `rs-fw-update -l` will show it as:
+
+```
+Connected devices:
+1) [0ADB] Intel RealSense D4XX Recovery, update serial number: 039223050231, firmware version: 5.16.0.1
+```
+
+Use the `-r` flag to recover all devices in this state:
+
+```bash
+rs-fw-update -r -f Signed_Image_UVC_5_15_1_0.bin
+```
+
+Expected output:
+
+```
+Update to FW: Signed_Image_UVC_5_15_1_0.bin
+
+Recovering device:
+[0ADB] Intel RealSense D4XX Recovery, update serial number: 039223050231, firmware version: 5.16.0.1
+
+Firmware update started. Please don't disconnect device!
+
+Firmware update progress: 100[%]
+
+Firmware update done
+Waiting for new device...
+
+Recovery done
+```
+
+### Creating a firmware backup
+
+Back up the camera's current flash before updating:
+
+```bash
+rs-fw-update -b /path/to/backup.bin
+```
+
+### All command-line flags
+
+| Flag | Description |
+|---|---|
+| `-l` | List all available devices and exit |
+| `-s <serial>` | Serial number of the device to update (required when more than one device is connected) |
+| `-f <path>` | Path to the firmware image (`.bin`) file |
+| `-m <path>` | Path to the safety MCU image file |
+| `-b <path>` | Create a flash backup and save it to the given path |
+| `-r` | Recover all connected devices currently in recovery mode |
+| `-u` | Update unsigned firmware (only available for unlocked cameras) |
+| `--sw-only` | Show only software devices (playback, DDS, etc.) — excludes USB/HID hardware |
+| `--debug` | Turn on LibRS debug logs to the console |
+| `--version` | Display version information and exit |
+| `-h` | Display usage information and exit |
+
+<Warning>
+  Do not run any other application that uses the RealSense camera (such as the Viewer) while `rs-fw-update` is running.
+</Warning>

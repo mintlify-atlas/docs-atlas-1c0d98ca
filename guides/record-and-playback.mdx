@@ -1,0 +1,251 @@
+---
+title: "Record and Playback"
+description: "Record live RealSense streams to .bag files and replay them offline using rs2::recorder and rs2::playback."
+---
+
+The RealSense SDK records a single device to a [rosbag](http://wiki.ros.org/rosbag) file using mostly standard ROS messages. Files recorded with the SDK can be replayed using any ROS tools or applications that understand the rosbag format.
+
+<Note>
+The SDK embeds all required rosbag dependencies (rosbag_storage, roscpp_serialization, rostime, boost_system, lz4) directly into the library. No additional ROS installation is required.
+</Note>
+
+## Recording a live session
+
+### Using `rs2::recorder` directly
+
+Wrap any device with `rs2::recorder` and pass the output file path. The recorder behaves exactly like a regular device — start streams on it normally.
+
+```cpp
+#include <librealsense2/rs.hpp>
+
+rs2::context ctx;
+auto devices = ctx.query_devices();
+if (devices.size() > 0)
+{
+    // Wrap the first device in a recorder; '.bag' is the standard rosbag extension
+    rs2::recorder rec("my_session.bag", devices[0]);
+
+    // Open sensors and start streams on 'rec' just like any other device
+    // All frames and extension snapshots are written to the file automatically
+}
+```
+
+`rs2::recorder` records:
+- All streaming frames (depth, color, infrared, IMU, etc.)
+- The device topology — every sensor and its stream profiles
+- Extension snapshots so playback can recreate the full device state
+
+### Using `rs2::config` with `rs2::pipeline`
+
+The pipeline API lets you enable recording with a single configuration call before you call `pipe.start()`.
+
+```cpp
+rs2::config cfg;
+cfg.enable_record_to_file("output.bag");
+
+rs2::pipeline pipe;
+pipe.start(cfg);         // file is opened for writing here
+
+for (int i = 0; i < 300; i++)
+{
+    auto frames = pipe.wait_for_frames();
+    // process frames ...
+}
+
+pipe.stop();             // file is closed and finalized here
+```
+
+### Pausing and resuming recording
+
+You can pause the recorder without stopping the underlying device stream. Frames arriving during a pause are not written to the file.
+
+```cpp
+rs2::recorder rec("output.bag", device);
+
+// ... start streaming ...
+
+rec.pause();   // device keeps streaming; frames are not saved
+// ... do something else ...
+rec.resume();  // recording resumes; file stays open
+```
+
+---
+
+## Loading and playing back a file
+
+### Using `rs2::context::load_device`
+
+```cpp
+rs2::context ctx;
+rs2::playback pb = ctx.load_device("my_session.bag");
+
+// Use 'pb' exactly like a live device: query sensors, open streams, etc.
+// Sensors only expose the streams that were recorded
+```
+
+Playback devices expose the same device info, extensions, and sensor options that were present at record time (in read-only "snapshot" mode).
+
+### Using `rs2::config` with `rs2::pipeline`
+
+```cpp
+rs2::config cfg;
+cfg.enable_device_from_file("output.bag");
+
+rs2::pipeline pipe;
+pipe.start(cfg);   // file is opened in read mode here
+
+rs2::frameset frames;
+while (pipe.poll_for_frames(&frames))
+{
+    // use frames here
+    // poll_for_frames is preferred over wait_for_frames for playback
+    // because the file has a finite number of frames
+}
+
+pipe.stop();       // file is closed here
+```
+
+<Warning>
+Use `poll_for_frames` instead of `wait_for_frames` when reading from a file. Once the last frame has been read, `wait_for_frames` will block indefinitely and eventually throw.
+</Warning>
+
+---
+
+## Playback controls
+
+`rs2::playback` provides several controls beyond what a live device offers.
+
+### Seek
+
+```cpp
+rs2::playback pb = ctx.load_device("output.bag");
+
+// Seek to the 10-second mark
+pb.seek(std::chrono::seconds(10));
+
+// Query total file duration (nanoseconds)
+auto duration = pb.get_duration();
+
+// Query current playback position (nanoseconds)
+uint64_t pos = pb.get_position();
+```
+
+### Pause and resume
+
+```cpp
+pb.pause();   // freeze playback; no new frames are dispatched
+pb.resume();  // continue from where it was paused
+pb.stop();    // stop and reset to the beginning
+```
+
+### Playback speed
+
+```cpp
+pb.set_playback_speed(0.5f);  // half speed
+pb.set_playback_speed(2.0f);  // double speed
+pb.set_playback_speed(1.0f);  // normal speed (default)
+```
+
+### Real-time vs. non-real-time mode
+
+<Tabs>
+  <Tab title="Real-time mode (default)">
+    Frames are dispatched at the same rate they were recorded. If your callback takes too long, frames may be dropped.
+
+    ```cpp
+    pb.set_real_time(true);
+    ```
+  </Tab>
+  <Tab title="Non-real-time mode">
+    Playback waits for each frame callback to finish before reading the next frame. No frames are dropped; the application controls the effective frame rate.
+
+    ```cpp
+    pb.set_real_time(false);
+    ```
+  </Tab>
+</Tabs>
+
+### Status callbacks
+
+```cpp
+pb.set_status_changed_callback([](rs2_playback_status status) {
+    if (status == RS2_PLAYBACK_STATUS_STOPPED)
+        std::cout << "Playback finished\n";
+});
+```
+
+---
+
+## Checking whether a device is a recorder or playback
+
+Because `rs2::recorder` and `rs2::playback` inherit from `rs2::device`, you can test a device handle with `device::as<T>()`:
+
+```cpp
+rs2::device device = pipe.get_active_profile().get_device();
+
+if (device.as<rs2::recorder>())
+{
+    auto rec = device.as<rs2::recorder>();
+    std::cout << "Recording to: " << rec.filename() << "\n";
+}
+
+if (device.as<rs2::playback>())
+{
+    auto pb = device.as<rs2::playback>();
+    std::cout << "Playing: " << pb.file_name() << "\n";
+}
+```
+
+---
+
+## Using the RealSense Viewer
+
+The [RealSense Viewer](https://github.com/realsenseai/librealsense/tree/master/tools/realsense-viewer) supports record and playback through its GUI:
+
+<Steps>
+  <Step title="Start recording">
+    Click the bars icon next to the device name and choose **Record to File...**. Select the output path. A red dot appears next to the device name while recording is active.
+  </Step>
+  <Step title="Stop recording">
+    Stop all streams. Recording completes automatically and the file is finalized.
+  </Step>
+  <Step title="Load a recording">
+    Click **Add Source**, choose **Load Recorded Sequence**, and select your `.bag` file. The file is added to the source list. Devices loaded from file show a movie icon next to their name.
+  </Step>
+  <Step title="Playback controls">
+    Start the streams from the loaded file. Use the seek bar to navigate, the speed control to change playback rate, and the pause button to freeze playback.
+  </Step>
+</Steps>
+
+---
+
+## File format internals
+
+<AccordionGroup>
+  <Accordion title="Rosbag structure">
+    The `.bag` file is a standard ROS bag (version 3). Each recorded element is stored as a ROS message associated with a topic. Key record types include:
+
+    - **Bag header** — total size, number of chunks and connections
+    - **Chunks** — compressed blocks of connection and message data
+    - **Connections** — topic names and message definitions
+    - **Message data** — serialized frame or metadata payload
+    - **Index data** — per-connection message index inside a chunk
+  </Accordion>
+  <Accordion title="RealSense topics">
+    | Topic | Message type | Content |
+    |---|---|---|
+    | `/file_version` | `std_msgs/UInt32` | File format version (current: 3) |
+    | `/device_<id>/info` | `diagnostic_msgs/KeyValue` | Device info fields |
+    | `/device_<id>/sensor_<id>/<stream>/image/data` | `sensor_msgs/Image` | Video frame data |
+    | `/device_<id>/sensor_<id>/<stream>/imu/data` | `sensor_msgs/Imu` | IMU frame data |
+    | `/device_<id>/sensor_<id>/option/<name>/value` | `std_msgs/Float32` | Sensor option value |
+    | `/device_<id>/sensor_<id>/<stream>/tf/<idx>` | `geometry_msgs/Transform` | Stream extrinsics |
+  </Accordion>
+  <Accordion title="Proprietary message types">
+    The SDK defines two custom ROS message types beyond the standard set:
+
+    **`realsense_msgs/StreamInfo`** — stream metadata including `fps` (uint32), `encoding` (string), and `is_recommended` (bool).
+
+    **`realsense_msgs/ImuIntrinsic`** — IMU calibration data: a 3×4 row-major matrix (`data[12]`) encoding scale and cross-axis factors and bias per axis, plus `noise_variances[3]` and `bias_variances[3]`.
+  </Accordion>
+</AccordionGroup>

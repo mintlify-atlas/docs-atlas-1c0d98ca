@@ -1,0 +1,299 @@
+---
+title: "rs2::context"
+description: "Root API object for accessing RealSense devices, receiving device connection events, and loading playback files."
+---
+
+The `rs2::context` is the entry point for device enumeration and event subscription. Most applications create a single context and pass it to a pipeline or manage devices directly through it.
+
+## rs2::context
+
+```cpp
+class context
+```
+
+Default librealsense context. Initialized with the API version defined by `RS2_API_VERSION`.
+
+### Constructors
+
+```cpp
+context(char const* json_settings = nullptr)
+context(std::string const& json_settings)
+```
+
+Creates a context, optionally configured with a JSON settings string.
+
+<ParamField path="json_settings" type="const char* or std::string" default="nullptr">
+  Optional JSON string for context-level settings. Pass `nullptr` or omit for defaults.
+</ParamField>
+
+<Note>
+  There is also an `uninitialized` constructor variant (`context(uninitialized_t)`) used internally for deferred initialization.
+</Note>
+
+### query_devices()
+
+<CodeGroup>
+
+```cpp All devices
+device_list query_devices() const
+```
+
+```cpp Filtered by mask
+device_list query_devices(int mask) const
+```
+
+</CodeGroup>
+
+Returns a static snapshot of all connected devices at the time of the call. The list does not update as devices are connected or disconnected after the call returns.
+
+<ParamField path="mask" type="int">
+  Bitmask to filter returned device types (e.g., by product line). Omit or use the no-argument overload to get all devices.
+</ParamField>
+
+**Returns** `rs2::device_list` — the list of connected devices at the time of the call.
+
+### query_all_sensors()
+
+```cpp
+std::vector<sensor> query_all_sensors() const
+```
+
+Returns a flat list of all sensors across all connected devices.
+
+**Returns** `std::vector<rs2::sensor>` — all sensors from all currently connected devices.
+
+### load_device()
+
+```cpp
+playback load_device(const std::string& file)
+```
+
+Creates a playback device from a `.bag` recording and appends it to the context. Triggers a `devices_changed` event.
+
+<ParamField path="file" type="const std::string&">
+  Path to a RealSense `.bag` recording file.
+</ParamField>
+
+**Returns** `rs2::playback` — a playback device that streams the recorded data.
+
+### unload_device()
+
+```cpp
+void unload_device(const std::string& file)
+```
+
+Removes a previously loaded playback device from the context.
+
+<ParamField path="file" type="const std::string&">
+  Path to the `.bag` file used when calling `load_device()`.
+</ParamField>
+
+### set_devices_changed_callback()
+
+```cpp
+template<class T>
+void set_devices_changed_callback(T callback)
+```
+
+Registers a callback invoked whenever devices are connected or disconnected. The callback receives an `rs2::event_information` object.
+
+<ParamField path="callback" type="callable">
+  Any callable accepting `rs2::event_information`. Called on device connection or disconnection events.
+</ParamField>
+
+```cpp
+ctx.set_devices_changed_callback([](rs2::event_information& info) {
+    if (info.get_new_devices().size() > 0) {
+        std::cout << "New device connected" << std::endl;
+    }
+});
+```
+
+### get_sensor_parent()
+
+```cpp
+device get_sensor_parent(const sensor& s) const
+```
+
+Returns the device that owns a given sensor.
+
+<ParamField path="s" type="const rs2::sensor&">
+  The sensor whose parent device you want.
+</ParamField>
+
+**Returns** `rs2::device` — the device that contains the sensor.
+
+---
+
+## rs2::event_information
+
+```cpp
+class event_information
+```
+
+Passed to the `set_devices_changed_callback` handler. Describes what changed.
+
+### was_removed()
+
+```cpp
+bool was_removed(const rs2::device& dev) const
+```
+
+Returns `true` if the given device was disconnected in this event.
+
+### was_added()
+
+```cpp
+bool was_added(const rs2::device& dev) const
+```
+
+Returns `true` if the given device was connected in this event.
+
+### get_new_devices()
+
+```cpp
+device_list get_new_devices() const
+```
+
+Returns the list of all newly connected devices.
+
+**Returns** `rs2::device_list` — devices added in this event.
+
+---
+
+## rs2::device_list
+
+```cpp
+class device_list
+```
+
+An iterable, indexed snapshot of connected devices returned by `query_devices()`.
+
+### size()
+
+```cpp
+uint32_t size() const
+```
+
+**Returns** `uint32_t` — the number of devices in the list.
+
+### operator[]
+
+```cpp
+device operator[](uint32_t index) const
+```
+
+Returns the device at the given index.
+
+<ParamField path="index" type="uint32_t">
+  Zero-based device index. Throws if out of range.
+</ParamField>
+
+**Returns** `rs2::device` — the device at the specified index.
+
+### contains()
+
+```cpp
+bool contains(const device& dev) const
+```
+
+Checks whether a specific device is in the list.
+
+**Returns** `bool` — `true` if the device is present.
+
+### Iteration
+
+`device_list` supports range-based `for` loops:
+
+```cpp
+rs2::device_list devices = ctx.query_devices();
+for (auto&& dev : devices) {
+    std::cout << dev.get_info(RS2_CAMERA_INFO_NAME) << std::endl;
+}
+```
+
+### Conversion
+
+```cpp
+operator std::vector<device>() const
+```
+
+Implicitly converts to `std::vector<rs2::device>`.
+
+---
+
+## rs2::device_hub
+
+```cpp
+class device_hub
+```
+
+Handles connect/disconnect events and blocks until a device is available.
+
+### Constructor
+
+```cpp
+explicit device_hub(context ctx)
+```
+
+<ParamField path="ctx" type="rs2::context">
+  The context to monitor for device changes.
+</ParamField>
+
+### wait_for_device()
+
+```cpp
+device wait_for_device() const
+```
+
+Returns a connected device immediately if one is available, otherwise blocks until the next RealSense device connects. Calling this multiple times cycles through connected devices.
+
+**Returns** `rs2::device` — a connected RealSense device.
+
+### is_connected()
+
+```cpp
+bool is_connected(const device& dev) const
+```
+
+Checks if a specific device is still connected.
+
+<ParamField path="dev" type="const rs2::device&">
+  The device to check.
+</ParamField>
+
+**Returns** `bool` — `true` if the device is currently connected.
+
+---
+
+## Usage example
+
+```cpp
+#include <librealsense2/rs.hpp>
+#include <iostream>
+
+int main() {
+    rs2::context ctx;
+
+    // Subscribe to connect/disconnect events
+    ctx.set_devices_changed_callback([](rs2::event_information& info) {
+        auto added = info.get_new_devices();
+        for (auto&& dev : added) {
+            std::cout << "Connected: "
+                      << dev.get_info(RS2_CAMERA_INFO_NAME) << std::endl;
+        }
+    });
+
+    // Enumerate current devices
+    rs2::device_list devices = ctx.query_devices();
+    std::cout << devices.size() << " device(s) found" << std::endl;
+
+    for (auto&& dev : devices) {
+        std::cout << dev.get_info(RS2_CAMERA_INFO_NAME)
+                  << " s/n " << dev.get_info(RS2_CAMERA_INFO_SERIAL_NUMBER)
+                  << std::endl;
+    }
+
+    return 0;
+}
+```

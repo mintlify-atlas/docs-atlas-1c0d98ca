@@ -1,0 +1,426 @@
+---
+title: "Python Pipeline API"
+description: "Reference for rs.pipeline, rs.config, and rs.pipeline_profile — the primary entry point for streaming RealSense cameras in Python."
+---
+
+The pipeline is the recommended starting point for any RealSense application. It abstracts device selection, stream configuration, threading, and frame synchronisation behind a simple start / wait / stop interface.
+
+```python
+import pyrealsense2 as rs
+
+pipeline = rs.pipeline()
+pipeline.start()
+frames = pipeline.wait_for_frames()
+pipeline.stop()
+```
+
+---
+
+## rs.pipeline
+
+Docstring (from binding source): *"The pipeline simplifies the user interaction with the device and computer vision processing modules. The class abstracts the camera configuration and streaming, and the vision modules triggering and threading. It lets the application focus on the computer vision output of the modules, or the device output data."*
+
+### Constructor
+
+```python
+rs.pipeline()
+rs.pipeline(ctx)   # pass an rs.context created by the application
+```
+
+<ParamField path="ctx" type="rs.context" optional>
+  An `rs.context` instance. Pass one when working with playback files, multiple cameras with separate contexts, or custom context settings. If omitted, a default context is created internally.
+</ParamField>
+
+---
+
+### pipeline.start()
+
+Starts the streaming loop. Returns a `pipeline_profile` describing the active streams and selected device.
+
+<Tabs>
+  <Tab title="Default config">
+
+```python
+profile = pipeline.start()
+```
+
+Selects the first available device and enables its default color and depth streams.
+
+  </Tab>
+  <Tab title="With rs.config">
+
+```python
+config = rs.config()
+config.enable_stream(rs.stream.depth, 640, 480, rs.format.z16, 30)
+config.enable_stream(rs.stream.color, 640, 480, rs.format.bgr8, 30)
+profile = pipeline.start(config)
+```
+
+  </Tab>
+  <Tab title="With callback">
+
+```python
+def frame_callback(frame):
+    if frame.is_depth_frame():
+        depth = frame.as_depth_frame()
+        print(f"Depth frame #{depth.get_frame_number()}")
+
+profile = pipeline.start(frame_callback)
+# wait_for_frames() / poll_for_frames() must NOT be called in callback mode
+```
+
+  </Tab>
+  <Tab title="With frame_queue">
+
+```python
+queue = rs.frame_queue(50)
+profile = pipeline.start(queue)
+
+while True:
+    frame = queue.wait_for_frame()
+    # process frame
+```
+
+  </Tab>
+</Tabs>
+
+<Note>
+Calling `start()` on an already-started pipeline raises `RuntimeError`. Always call `stop()` before restarting.
+</Note>
+
+**Overloads** (extracted from `pyrs_pipeline.cpp`):
+
+| Signature | Description |
+|---|---|
+| `start()` | Default config, returns `pipeline_profile` |
+| `start(config)` | Explicit config, returns `pipeline_profile` |
+| `start(callback)` | Delivers frames to a Python callable; blocks `wait_for_frames` |
+| `start(config, callback)` | Explicit config + callback |
+| `start(queue)` | Delivers frames to an `rs.frame_queue` |
+| `start(config, queue)` | Explicit config + frame queue |
+
+---
+
+### pipeline.stop()
+
+```python
+pipeline.stop()
+```
+
+Stops the streaming loop, releases the device, and frees all SDK resources held by the pipeline. The GIL is released during this call so other Python threads continue running.
+
+<Note>
+After `stop()`, frame objects that were retrieved earlier remain valid if the application holds a reference to them. Call `frame.keep()` to ensure the SDK does not reclaim the underlying buffer.
+</Note>
+
+---
+
+### pipeline.wait_for_frames()
+
+```python
+frameset = pipeline.wait_for_frames(timeout_ms=5000)
+```
+
+Blocks the calling thread until a new, time-synchronised set of frames is available across all enabled streams.
+
+<ParamField path="timeout_ms" type="int" default="5000">
+  Maximum time to wait in milliseconds. Raises `RuntimeError` if no frame arrives within this window.
+</ParamField>
+
+<ResponseField name="return" type="rs.frameset">
+  A `frameset` containing one frame per active stream, all captured at the same sensor timestamp.
+</ResponseField>
+
+The GIL is released during the wait so other Python threads are not blocked.
+
+<Tip>
+Call `wait_for_frames()` as fast as the device frame rate to avoid dropped frames. The SDK drops frames internally if the application does not consume them quickly enough.
+</Tip>
+
+---
+
+### pipeline.poll_for_frames()
+
+```python
+frameset = pipeline.poll_for_frames()
+```
+
+Non-blocking variant. Returns immediately with the latest undelivered frameset, or an empty `frameset` if no new frames are available. Check validity with `if frameset:`.
+
+<ResponseField name="return" type="rs.frameset">
+  Latest undelivered frameset, or an empty (falsy) `frameset` if none is ready.
+</ResponseField>
+
+```python
+while True:
+    frameset = pipeline.poll_for_frames()
+    if frameset:
+        depth = frameset.get_depth_frame()
+        # process depth
+    else:
+        time.sleep(0.001)
+```
+
+---
+
+### pipeline.try_wait_for_frames()
+
+```python
+success, frameset = pipeline.try_wait_for_frames(timeout_ms=5000)
+```
+
+Like `wait_for_frames()` but returns a `(bool, frameset)` tuple instead of raising on timeout. Useful when timeout is expected (e.g. the camera is warming up).
+
+---
+
+### pipeline.get_active_profile()
+
+```python
+profile = pipeline.get_active_profile()
+```
+
+Returns the `pipeline_profile` for the currently running pipeline. Raises if the pipeline is not started.
+
+---
+
+## rs.config
+
+Docstring: *"The config allows pipeline users to request filters for the pipeline streams and device selection and configuration."*
+
+```python
+config = rs.config()
+```
+
+Config objects accumulate stream-enable requests that are applied atomically when `pipeline.start(config)` is called.
+
+---
+
+### config.enable_stream()
+
+The most commonly used method. Multiple overloads let you specify as much or as little as you need — unspecified parameters are resolved internally by the SDK.
+
+<CodeGroup>
+
+```python Full parameters
+config.enable_stream(
+    stream_type,   # rs.stream.depth, rs.stream.color, etc.
+    stream_index,  # 0 for default; 1/2 for stereo IR pairs
+    width,         # e.g. 640
+    height,        # e.g. 480
+    format,        # rs.format.z16, rs.format.bgr8, etc.
+    framerate      # e.g. 30
+)
+```
+
+```python Stream type only
+# SDK chooses resolution, format, and framerate
+config.enable_stream(rs.stream.depth)
+```
+
+```python Type and resolution
+config.enable_stream(rs.stream.color, 1280, 720, rs.format.rgb8, 30)
+```
+
+```python Type and format
+config.enable_stream(rs.stream.depth, rs.format.z16, 30)
+```
+
+</CodeGroup>
+
+**Common stream types:**
+
+| Constant | Sensor |
+|---|---|
+| `rs.stream.depth` | Depth sensor |
+| `rs.stream.color` | RGB camera |
+| `rs.stream.infrared` | IR sensor (index 1 or 2 for stereo) |
+| `rs.stream.accel` | Accelerometer |
+| `rs.stream.gyro` | Gyroscope |
+| `rs.stream.pose` | T265 pose tracking |
+
+**Common formats:**
+
+| Constant | Description |
+|---|---|
+| `rs.format.z16` | 16-bit depth in sensor units |
+| `rs.format.bgr8` | 8-bit BGR color |
+| `rs.format.rgb8` | 8-bit RGB color |
+| `rs.format.bgra8` | 8-bit BGRA with alpha |
+| `rs.format.y8` | 8-bit grayscale |
+| `rs.format.y16` | 16-bit grayscale |
+| `rs.format.xyz32f` | 32-bit floating-point XYZ point cloud |
+
+---
+
+### config.enable_all_streams()
+
+```python
+config.enable_all_streams()
+```
+
+Enables every raw stream available on the selected device. The set of streams is device-dependent.
+
+---
+
+### config.enable_device()
+
+```python
+config.enable_device("123456789012")  # serial number string
+```
+
+Pins the pipeline to a specific camera by its serial number. Required when multiple RealSense cameras are connected and you need to control which one is used.
+
+<ParamField path="serial" type="str">
+  The camera's serial number. Retrieve it from `device.get_info(rs.camera_info.serial_number)`.
+</ParamField>
+
+---
+
+### config.enable_device_from_file()
+
+```python
+config.enable_device_from_file("recording.bag")
+config.enable_device_from_file("recording.bag", repeat_playback=False)
+```
+
+Plays back a previously recorded `.bag` file as if it were a live device.
+
+<ParamField path="file_name" type="str">Path to the `.bag` recording.</ParamField>
+<ParamField path="repeat_playback" type="bool" default="True">
+  When `True`, playback loops indefinitely. When `False`, the pipeline stops at end-of-file.
+</ParamField>
+
+---
+
+### config.enable_record_to_file()
+
+```python
+config.enable_record_to_file("output.bag")
+```
+
+Instructs the pipeline to record all streamed frames to a `.bag` file. Cannot be combined with `enable_device_from_file()`.
+
+<ParamField path="file_name" type="str">Destination path for the recording.</ParamField>
+
+---
+
+### config.disable_stream() / config.disable_all_streams()
+
+```python
+config.disable_stream(rs.stream.infrared)
+config.disable_stream(rs.stream.infrared, index=1)
+config.disable_all_streams()
+```
+
+Removes a previous `enable_stream()` request without preventing the pipeline from enabling the stream if a computer vision module requires it.
+
+---
+
+### config.resolve() / config.can_resolve()
+
+```python
+wrapper = rs.pipeline_wrapper(pipeline)
+profile = config.resolve(wrapper)   # raises if no match
+ok      = config.can_resolve(wrapper)  # returns bool
+```
+
+Validates the config against the pipeline and attached devices without starting the stream. `resolve()` returns a `pipeline_profile` with the resolved device and streams.
+
+---
+
+## rs.pipeline_profile
+
+Returned by `pipeline.start()` and `config.resolve()`.
+
+```python
+profile = pipeline.start(config)
+```
+
+### profile.get_streams()
+
+```python
+streams = profile.get_streams()   # list[rs.stream_profile]
+for s in streams:
+    print(s.stream_type(), s.format(), s.fps())
+```
+
+Returns all stream profiles that were activated by this pipeline instance.
+
+### profile.get_stream()
+
+```python
+depth_profile = profile.get_stream(rs.stream.depth)
+ir_profile    = profile.get_stream(rs.stream.infrared, stream_index=1)
+```
+
+<ParamField path="stream_type" type="rs.stream">The stream type to look up.</ParamField>
+<ParamField path="stream_index" type="int" default="-1">Stream index; `-1` returns the first match.</ParamField>
+
+### profile.get_device()
+
+```python
+device = profile.get_device()
+serial = device.get_info(rs.camera_info.serial_number)
+fw     = device.get_info(rs.camera_info.firmware_version)
+depth_sensor = device.first_depth_sensor()
+```
+
+Returns the `rs.device` selected by the pipeline.
+
+---
+
+## Complete example — depth + color with config
+
+```python
+import pyrealsense2 as rs
+import numpy as np
+
+pipeline = rs.pipeline()
+config   = rs.config()
+
+config.enable_stream(rs.stream.depth, 640, 480, rs.format.z16, 30)
+config.enable_stream(rs.stream.color, 640, 480, rs.format.bgr8, 30)
+
+profile = pipeline.start(config)
+device  = profile.get_device()
+print(f"Using device: {device.get_info(rs.camera_info.name)}")
+print(f"Serial:       {device.get_info(rs.camera_info.serial_number)}")
+
+try:
+    for _ in range(100):
+        frames = pipeline.wait_for_frames()
+        depth  = frames.get_depth_frame()
+        color  = frames.get_color_frame()
+        if not depth or not color:
+            continue
+
+        depth_array = np.asanyarray(depth.get_data())   # uint16, metres * depth_units
+        color_array = np.asanyarray(color.get_data())   # uint8, BGR
+
+        cx, cy = depth.get_width() // 2, depth.get_height() // 2
+        print(f"Frame #{depth.get_frame_number()} — centre depth: {depth.get_distance(cx, cy):.3f} m")
+finally:
+    pipeline.stop()
+```
+
+---
+
+## Playback from a .bag file
+
+```python
+import pyrealsense2 as rs
+
+pipeline = rs.pipeline()
+config   = rs.config()
+config.enable_device_from_file("scene.bag", repeat_playback=True)
+pipeline.start(config)
+
+try:
+    while True:
+        frames = pipeline.wait_for_frames()
+        depth  = frames.get_depth_frame()
+        if depth:
+            print(f"ts={depth.get_timestamp():.1f} ms  #={depth.get_frame_number()}")
+finally:
+    pipeline.stop()
+```

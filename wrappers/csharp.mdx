@@ -1,0 +1,136 @@
+---
+title: "C# / .NET wrapper"
+description: "Use the Intel.RealSense managed library to work with RealSense cameras from .NET languages."
+---
+
+The `.NET` wrapper is located in [`wrappers/csharp/`](https://github.com/realsenseai/librealsense/tree/master/wrappers/csharp) in the librealsense repository. It provides P/Invoke-based bindings that cover most of the SDK API, along with tutorial projects and a cookbook.
+
+To run a .NET application you need two files next to your binary:
+
+- **`realsense2` native library** — `realsense2.dll` on Windows, `librealsense2.so` on Linux.
+- **`Intel.RealSense.dll`** — the managed class library built from this wrapper.
+
+## Building
+
+<Tabs>
+  <Tab title="CMake + Visual Studio (recommended)">
+    This option produces a single solution that contains both the native library and the managed wrapper, and supports native code debugging side-by-side.
+
+    **Prerequisites:**
+    - Visual Studio 2015 or later
+    - .NET Framework 3.5 or later
+
+    Run the following from the librealsense root directory:
+
+    ```cmd
+    mkdir build
+    cd build
+    cmake .. -DBUILD_CSHARP_BINDINGS=ON -DBUILD_SHARED_LIBS=ON
+    ```
+
+    Open `realsense2.sln` in Visual Studio. The C# examples and `Intel.RealSense` library appear under **Wrappers/csharp** in the solution explorer. Both the native library and the managed wrapper are built automatically as dependencies of the example projects.
+  </Tab>
+  <Tab title=".NET Core CLI">
+    Create the project file `csharp/Intel.RealSense/Intel.RealSense.csproj`:
+
+    ```xml
+    <Project Sdk="Microsoft.NET.Sdk">
+      <PropertyGroup>
+        <TargetFramework>netcoreapp2.0</TargetFramework>
+        <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+      </PropertyGroup>
+    </Project>
+    ```
+
+    Then build:
+
+    ```cmd
+    cd csharp\Intel.RealSense
+    dotnet build
+    ```
+  </Tab>
+  <Tab title="Mono">
+    Install [Mono](https://www.mono-project.com/download/stable/) for your platform, then create `csharp/Intel.RealSense/Intel.RealSense.csproj`:
+
+    ```xml
+    <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+      <PropertyGroup>
+        <AssemblyName>Intel.RealSense</AssemblyName>
+        <TargetFrameworkVersion>v3.5</TargetFrameworkVersion>
+        <OutputType>Library</OutputType>
+        <OutputPath>.</OutputPath>
+      </PropertyGroup>
+      <ItemGroup>
+        <Compile Include="**/*.cs" />
+        <Reference Include="System" />
+      </ItemGroup>
+      <Import Project="$(MSBuildBinPath)\Microsoft.CSharp.targets" />
+    </Project>
+    ```
+
+    Build with:
+
+    ```sh
+    cd csharp/Intel.RealSense
+    msbuild /nologo /verbosity:minimal
+    ```
+
+    Tested with Mono C# compiler version 5.16.0.220. The project can also be opened and built in MonoDevelop.
+  </Tab>
+</Tabs>
+
+## Hello world
+
+This minimal example streams depth frames and prints the distance to the object at the centre of the frame:
+
+```csharp
+var pipe = new Pipeline();
+pipe.Start();
+
+while (true)
+{
+    using (var frames = pipe.WaitForFrames())
+    using (var depth = frames.DepthFrame)
+    {
+        Console.WriteLine("The camera is pointing at an object " +
+            depth.GetDistance(depth.Width / 2, depth.Height / 2) + " meters away\t");
+
+        Console.SetCursorPosition(0, 0);
+    }
+}
+```
+
+<Warning>
+  The SDK holds native hardware resources. Always dispose of frame objects deterministically — use `using` statements or call `Dispose()` explicitly. The .NET garbage collector does not release native frames quickly enough to keep up with the frame rate, which will cause the application to run out of native memory.
+</Warning>
+
+## Key API concepts
+
+The managed API mirrors the C++ API closely. The table below shows the most commonly used types:
+
+| Managed type | Purpose |
+|---|---|
+| `Pipeline` | Configures and starts streaming; call `WaitForFrames()` to get frame sets. |
+| `Config` | Selects streams, resolutions, formats, and frame rates before calling `Start()`. |
+| `FrameSet` | A coherent set of frames from one capture instant. Always `Dispose()` when done. |
+| `DepthFrame` | Depth data; `GetDistance(x, y)` returns distance in metres. |
+| `VideoFrame` | Color or infrared image data. |
+| `Context` | Enumerates connected devices; useful for multi-camera setups. |
+
+## Tutorial projects
+
+The `wrappers/csharp/tutorial/` directory contains self-contained example projects:
+
+| Project | Description |
+|---|---|
+| `capture/` | Basic frame capture and display |
+| `depth/` | Depth data access and distance measurement |
+| `processing/` | Post-processing filters |
+| `software-dev/` | Software device for injecting synthetic frames |
+| `load-json/` | Loading camera configuration from a JSON preset |
+| `pose/` | Tracking (T265) pose data |
+
+## Next steps
+
+- [Cookbook](https://github.com/realsenseai/librealsense/blob/master/wrappers/csharp/Documentation/cookbook.md) — Common patterns and recipes for the managed API.
+- [P/Invoke notes](https://github.com/realsenseai/librealsense/blob/master/wrappers/csharp/Documentation/pinvoke.md) — Details on how the native interop layer works and lifetime management rules.

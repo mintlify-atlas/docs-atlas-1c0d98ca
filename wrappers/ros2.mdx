@@ -1,0 +1,135 @@
+---
+title: "ROS 2 wrapper"
+description: "Integrate RealSense cameras with ROS 2 using the realsense-ros package."
+---
+
+The ROS 2 integration for RealSense cameras is maintained as a **separate repository** — it is not part of the librealsense source tree.
+
+<Note>
+  Repository: [https://github.com/realsenseai/realsense-ros](https://github.com/realsenseai/realsense-ros)
+
+  Install instructions, supported ROS 2 distributions, and full parameter reference are all maintained there.
+</Note>
+
+## What the wrapper provides
+
+The `realsense-ros` package wraps librealsense in a ROS 2 node (`realsense2_camera_node`) that:
+
+- Publishes color, depth, infrared, and IMU streams as standard ROS 2 topics.
+- Exposes all sensor options (exposure, gain, emitter power, etc.) as dynamic parameters you can tune at runtime with `ros2 param set`.
+- Supports depth-to-color alignment, point-cloud generation, and post-processing filters as configurable options.
+- Works with `rosbag2` for recording and playback.
+
+## Installation
+
+<Steps>
+  <Step title="Add the RealSense APT repository">
+    Follow the distribution-specific setup steps in the [realsense-ros repository](https://github.com/realsenseai/realsense-ros) to add the Intel package server and install the native librealsense library for your platform.
+  </Step>
+  <Step title="Install the ROS 2 package">
+    ```bash
+    sudo apt-get install ros-$ROS_DISTRO-realsense2-camera
+    ```
+
+    Or build from source by cloning the repository into your ROS 2 workspace `src/` directory and running `colcon build`.
+  </Step>
+  <Step title="Source your workspace">
+    ```bash
+    source /opt/ros/$ROS_DISTRO/setup.bash
+    # If you built from source, also source your overlay:
+    source ~/ros2_ws/install/local_setup.bash
+    ```
+  </Step>
+</Steps>
+
+## Launching the camera node
+
+### Minimal launch
+
+```bash
+ros2 launch realsense2_camera rs_launch.py
+```
+
+### With depth-to-color alignment enabled
+
+```bash
+ros2 launch realsense2_camera rs_launch.py align_depth.enable:=true
+```
+
+### With a specific serial number (for multi-camera setups)
+
+```bash
+ros2 launch realsense2_camera rs_launch.py serial_no:=_123456789101
+```
+
+### Example launch file
+
+```python
+from launch import LaunchDescription
+from launch_ros.actions import Node
+
+def generate_launch_description():
+    return LaunchDescription([
+        Node(
+            package="realsense2_camera",
+            executable="realsense2_camera_node",
+            name="camera",
+            namespace="camera",
+            parameters=[{
+                "enable_color": True,
+                "enable_depth": True,
+                "enable_infra1": False,
+                "align_depth.enable": True,
+                "pointcloud.enable": True,
+                "depth_module.depth_profile": "640x480x30",
+                "rgb_camera.color_profile": "640x480x30",
+            }],
+        )
+    ])
+```
+
+## Published topics
+
+The node publishes on topics under the camera namespace (default: `/camera`).
+
+| Topic | Message type | Description |
+|---|---|---|
+| `/camera/camera/color/image_raw` | `sensor_msgs/Image` | RGB color image |
+| `/camera/camera/color/camera_info` | `sensor_msgs/CameraInfo` | Color camera intrinsics |
+| `/camera/camera/depth/image_rect_raw` | `sensor_msgs/Image` | Depth image (16-bit, millimetres) |
+| `/camera/camera/depth/camera_info` | `sensor_msgs/CameraInfo` | Depth camera intrinsics |
+| `/camera/camera/depth/color/points` | `sensor_msgs/PointCloud2` | Registered point cloud (requires `pointcloud.enable:=true`) |
+| `/camera/camera/aligned_depth_to_color/image_raw` | `sensor_msgs/Image` | Depth aligned to color frame (requires `align_depth.enable:=true`) |
+| `/camera/camera/infra1/image_rect_raw` | `sensor_msgs/Image` | Left infrared stream |
+| `/camera/camera/infra2/image_rect_raw` | `sensor_msgs/Image` | Right infrared stream |
+| `/camera/camera/imu` | `sensor_msgs/Imu` | IMU data (D435i, D455, and other IMU-equipped models) |
+
+## Inspecting topics at runtime
+
+```bash
+# List all topics published by the node
+ros2 topic list | grep camera
+
+# Show the frame rate of the depth stream
+ros2 topic hz /camera/camera/depth/image_rect_raw
+
+# View camera intrinsics
+ros2 topic echo /camera/camera/color/camera_info --once
+```
+
+## Tuning parameters at runtime
+
+```bash
+# List all configurable parameters
+ros2 param list /camera/camera
+
+# Change the depth exposure at runtime
+ros2 param set /camera/camera depth_module.exposure 8000
+
+# Enable the temporal post-processing filter
+ros2 param set /camera/camera temporal_filter.enable true
+```
+
+<Tip>
+  Use `ros2 param dump /camera/camera` to snapshot the current parameter state to a YAML file, which you can later pass back with `ros2 param load`.
+</Tip>

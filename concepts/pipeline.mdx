@@ -1,0 +1,358 @@
+---
+title: "Pipeline"
+description: "How to use rs2::pipeline to configure a device, manage streaming threads, and receive synchronized frames in C++ and Python."
+---
+
+The `rs2::pipeline` class is the primary entry point for most RealSense applications. It abstracts camera configuration, streaming thread management, and frame synchronization so your application can focus on processing output data.
+
+## What the pipeline does
+
+- Selects an available device and activates it
+- Configures streams according to a `rs2::config` or defaults
+- Manages background streaming threads
+- Delivers time-synchronized framesets from all active streams
+- Provides access to the underlying device for advanced control via `pipeline_profile`
+
+## Starting and stopping
+
+<Steps>
+  <Step title="Construct the pipeline">
+    Create a `pipeline` instance, optionally passing a `context`. The default constructor uses the platform context.
+
+    ```cpp
+    rs2::pipeline pipe;
+    ```
+  </Step>
+
+  <Step title="Start streaming">
+    Call `start()` to activate the device. The pipeline selects the first available device and configures default streams. It returns a `pipeline_profile` describing the active device and stream configuration.
+
+    ```cpp
+    rs2::pipeline_profile profile = pipe.start();
+    ```
+  </Step>
+
+  <Step title="Read frames in a loop">
+    Use `wait_for_frames()` or `poll_for_frames()` inside your loop.
+
+    ```cpp
+    while (true) {
+        rs2::frameset frames = pipe.wait_for_frames();
+        // process frames...
+    }
+    ```
+  </Step>
+
+  <Step title="Stop the pipeline">
+    Call `stop()` to release the device and streaming resources.
+
+    ```cpp
+    pipe.stop();
+    ```
+  </Step>
+</Steps>
+
+<Warning>
+Starting a pipeline that is already running throws an exception. Always call `stop()` before calling `start()` again, or use a fresh `pipeline` instance.
+</Warning>
+
+---
+
+## pipeline_profile
+
+`pipeline_profile` is returned by `start()` and by `get_active_profile()`. It describes which device and which stream profiles were actually activated.
+
+```cpp
+rs2::pipeline_profile profile = pipe.start();
+
+// Retrieve the active device for reading camera info or applying settings
+rs2::device dev = profile.get_device();
+std::cout << dev.get_info(RS2_CAMERA_INFO_NAME) << "\n";
+std::cout << dev.get_info(RS2_CAMERA_INFO_SERIAL_NUMBER) << "\n";
+
+// Inspect the active stream configurations
+for (auto& stream : profile.get_streams()) {
+    std::cout << stream.stream_name()
+              << " @ " << stream.fps() << " fps\n";
+}
+
+// Query a specific stream
+rs2::stream_profile depth = profile.get_stream(RS2_STREAM_DEPTH);
+auto vp = depth.as<rs2::video_stream_profile>();
+std::cout << vp.width() << "x" << vp.height() << "\n";
+```
+
+<Note>
+`get_active_profile()` is only valid between `start()` and `stop()`. After `stop()`, the pipeline releases device ownership and the profile becomes stale.
+</Note>
+
+---
+
+## config — customizing streams
+
+The `rs2::config` object lets you filter which streams are enabled and which device is used, before passing it to `pipe.start(config)`.
+
+### Enabling specific streams
+
+```cpp
+rs2::config cfg;
+
+// Enable depth at 1280x720, 30 fps, Z16 format
+cfg.enable_stream(RS2_STREAM_DEPTH, 1280, 720, RS2_FORMAT_Z16, 30);
+
+// Enable color at 1280x720, 30 fps, RGB8
+cfg.enable_stream(RS2_STREAM_COLOR, 1280, 720, RS2_FORMAT_RGB8, 30);
+
+rs2::pipeline pipe;
+rs2::pipeline_profile profile = pipe.start(cfg);
+```
+
+Any parameter set to `0` (or `RS2_FORMAT_ANY`) acts as a wildcard — the pipeline resolves a matching profile automatically.
+
+### Selecting a specific device
+
+```cpp
+rs2::config cfg;
+cfg.enable_device("123456789012");  // serial number from RS2_CAMERA_INFO_SERIAL_NUMBER
+cfg.enable_stream(RS2_STREAM_DEPTH);
+pipe.start(cfg);
+```
+
+### Enabling all streams
+
+```cpp
+rs2::config cfg;
+cfg.enable_all_streams();
+pipe.start(cfg);
+```
+
+### Recording and playback
+
+```cpp
+// Record to file
+rs2::config rec_cfg;
+rec_cfg.enable_record_to_file("capture.bag");
+pipe.start(rec_cfg);
+
+// Play back from file
+rs2::config play_cfg;
+play_cfg.enable_device_from_file("capture.bag");
+pipe.start(play_cfg);
+```
+
+### Resolving a config before starting
+
+`config::resolve()` validates filters against available hardware without activating anything. Use it to inspect the would-be device and stream selection before committing to `start()`.
+
+```cpp
+rs2::pipeline pipe;
+rs2::config cfg;
+cfg.enable_stream(RS2_STREAM_DEPTH, 640, 480, RS2_FORMAT_Z16, 30);
+
+if (cfg.can_resolve(pipe)) {
+    rs2::pipeline_profile resolved = cfg.resolve(pipe);
+    rs2::device dev = resolved.get_device();
+    // configure device options here before streaming begins
+    pipe.start(cfg);
+}
+```
+
+---
+
+## wait_for_frames() vs poll_for_frames()
+
+Both methods return a `rs2::frameset` — a synchronized container of one frame per active stream.
+
+### wait_for_frames()
+
+Blocks the calling thread until a new synchronized frameset is available, or until `timeout_ms` elapses (default: `RS2_DEFAULT_TIMEOUT`, 5000 ms).
+
+```cpp
+// Blocking — good for simple loops
+rs2::frameset frames = pipe.wait_for_frames();
+```
+
+Frames produced while the thread is blocked are **dropped**. Call `wait_for_frames()` at least as fast as the slowest active stream's frame rate to avoid drops.
+
+### poll_for_frames()
+
+Returns immediately. Returns `true` and stores the latest frameset if one is available; returns `false` otherwise.
+
+```cpp
+rs2::frameset frames;
+if (pipe.poll_for_frames(&frames)) {
+    // process frames
+}
+```
+
+Use `poll_for_frames()` when you have other work to do between frames and cannot afford to block.
+
+### try_wait_for_frames()
+
+A variant of `wait_for_frames()` that returns `false` on timeout instead of throwing an exception.
+
+```cpp
+rs2::frameset frames;
+if (pipe.try_wait_for_frames(&frames, 1000)) {
+    // got frames within 1 second
+}
+```
+
+### Callback-based streaming
+
+Pass a callable to `start()` for asynchronous frame delivery without polling:
+
+```cpp
+rs2::config cfg;
+rs2::pipeline pipe;
+
+auto profile = pipe.start(cfg, [](rs2::frameset frames) {
+    rs2::depth_frame depth = frames.get_depth_frame();
+    // process depth on the callback thread
+});
+```
+
+<Warning>
+When you start the pipeline with a callback, calling `wait_for_frames()` or `poll_for_frames()` throws an exception. Use one mode or the other, not both.
+</Warning>
+
+---
+
+## Complete examples
+
+<Tabs>
+  <Tab title="C++ — depth + color">
+
+```cpp
+#include <librealsense2/rs.hpp>
+#include <iostream>
+
+int main() {
+    rs2::config cfg;
+    cfg.enable_stream(RS2_STREAM_DEPTH, 640, 480, RS2_FORMAT_Z16, 30);
+    cfg.enable_stream(RS2_STREAM_COLOR, 640, 480, RS2_FORMAT_RGB8, 30);
+
+    rs2::pipeline pipe;
+    rs2::pipeline_profile profile = pipe.start(cfg);
+
+    // Print active device info
+    auto dev = profile.get_device();
+    std::cout << "Using: " << dev.get_info(RS2_CAMERA_INFO_NAME) << "\n";
+
+    for (int i = 0; i < 30; ++i) {
+        rs2::frameset frames = pipe.wait_for_frames();
+
+        rs2::depth_frame depth = frames.get_depth_frame();
+        rs2::video_frame color = frames.get_color_frame();
+
+        int w = depth.get_width(), h = depth.get_height();
+        float center_dist = depth.get_distance(w / 2, h / 2);
+
+        std::cout << "Frame #" << depth.get_frame_number()
+                  << " | depth center: " << center_dist << " m"
+                  << " | color size: "
+                  << color.get_width() << "x" << color.get_height()
+                  << "\n";
+    }
+
+    pipe.stop();
+    return 0;
+}
+```
+
+  </Tab>
+  <Tab title="Python — depth + color">
+
+```python
+import pyrealsense2 as rs
+
+cfg = rs.config()
+cfg.enable_stream(rs.stream.depth, 640, 480, rs.format.z16, 30)
+cfg.enable_stream(rs.stream.color, 640, 480, rs.format.rgb8, 30)
+
+pipe = rs.pipeline()
+profile = pipe.start(cfg)
+
+dev = profile.get_device()
+print(f"Using: {dev.get_info(rs.camera_info.name)}")
+
+try:
+    for _ in range(30):
+        frames = pipe.wait_for_frames()
+
+        depth = frames.get_depth_frame()
+        color = frames.get_color_frame()
+        if not depth or not color:
+            continue
+
+        w, h = depth.get_width(), depth.get_height()
+        center_dist = depth.get_distance(w // 2, h // 2)
+
+        print(
+            f"Frame #{depth.get_frame_number()} "
+            f"| depth center: {center_dist:.3f} m "
+            f"| color: {color.get_width()}x{color.get_height()}"
+        )
+finally:
+    pipe.stop()
+```
+
+  </Tab>
+  <Tab title="C++ — non-blocking poll">
+
+```cpp
+#include <librealsense2/rs.hpp>
+#include <iostream>
+#include <thread>
+#include <chrono>
+
+int main() {
+    rs2::pipeline pipe;
+    pipe.start();
+
+    int frames_received = 0;
+    while (frames_received < 100) {
+        rs2::frameset frames;
+        if (pipe.poll_for_frames(&frames)) {
+            rs2::depth_frame depth = frames.get_depth_frame();
+            if (depth) {
+                ++frames_received;
+                std::cout << "Got frame #" << depth.get_frame_number() << "\n";
+            }
+        } else {
+            // Do other work here while waiting
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+
+    pipe.stop();
+    return 0;
+}
+```
+
+  </Tab>
+</Tabs>
+
+---
+
+## Error handling
+
+The pipeline uses exception-based error handling. All exceptions derive from `rs2::error`, which derives from `std::runtime_error`.
+
+```cpp
+try {
+    rs2::pipeline pipe;
+    pipe.start();
+} catch (const rs2::camera_disconnected_error& e) {
+    std::cerr << "Camera disconnected: " << e.what() << "\n";
+} catch (const rs2::error& e) {
+    std::cerr << "RealSense error in "
+              << e.get_failed_function() << "("
+              << e.get_failed_args() << "): "
+              << e.what() << "\n";
+}
+```
+
+<Tip>
+Wrap `wait_for_frames()` in a try/catch when using strict timeouts. By default the 5-second timeout throws `rs2::error` if no frames arrive — this can happen during camera warm-up on the first few calls.
+</Tip>

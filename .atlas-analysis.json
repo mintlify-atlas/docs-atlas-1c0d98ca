@@ -1,0 +1,126 @@
+{
+  "projectType": "sdk-library",
+  "projectName": "librealsense",
+  "projectDescription": "RealSense SDK 2.0 is a cross-platform C++ library (with Python, C#, ROS, and more wrappers) for streaming depth, color, and motion data from RealSense depth cameras.",
+  "theme": "palm",
+  "primaryColor": "#45ad6f",
+  "lightColor": "#0f0e0f",
+  "darkColor": "#cebab0",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "installation/linux",
+              "installation/windows",
+              "installation/macos",
+              "installation/jetson"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/api-architecture",
+              "concepts/pipeline",
+              "concepts/sensors-and-streams",
+              "concepts/frames-and-data",
+              "concepts/post-processing-filters"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/record-and-playback",
+              "guides/multiple-cameras",
+              "guides/depth-quality",
+              "guides/imu-and-motion",
+              "guides/advanced-mode"
+            ]
+          },
+          {
+            "group": "Wrappers",
+            "pages": [
+              "wrappers/python",
+              "wrappers/csharp",
+              "wrappers/ros2",
+              "wrappers/rest-api"
+            ]
+          },
+          {
+            "group": "Tools & Examples",
+            "pages": [
+              "tools/realsense-viewer",
+              "tools/depth-quality-tool",
+              "tools/firmware-update",
+              "examples/overview"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "C++ API",
+            "pages": [
+              "api/pipeline",
+              "api/context",
+              "api/device-and-sensor",
+              "api/frames",
+              "api/processing-blocks"
+            ]
+          },
+          {
+            "group": "Python API",
+            "pages": [
+              "api/python-overview",
+              "api/python-pipeline",
+              "api/python-frames"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Cross-platform depth and color streaming (Windows, Linux, macOS, Android)",
+    "High-level Pipeline API for quick integration and low-level Device API for full control",
+    "Post-processing filters: decimation, spatial, temporal, hole filling",
+    "Record and playback to/from rosbag files",
+    "Python (pyrealsense2), C#, ROS 2, REST API, and other language wrappers",
+    "Multi-camera support with hardware-synchronized frames",
+    "Built-in IMU and motion data streaming",
+    "Advanced Mode for ASIC-level depth generation control",
+    "Tools: RealSense Viewer, Depth Quality Tool, Firmware Update utility"
+  ],
+  "publicApiSurface": [
+    "rs2::pipeline",
+    "rs2::pipeline_profile",
+    "rs2::config",
+    "rs2::context",
+    "rs2::device",
+    "rs2::sensor",
+    "rs2::frame",
+    "rs2::depth_frame",
+    "rs2::video_frame",
+    "rs2::frameset",
+    "rs2::pointcloud",
+    "rs2::align",
+    "rs2::syncer",
+    "rs2::recorder",
+    "rs2::playback",
+    "rs2::decimation_filter",
+    "rs2::spatial_filter",
+    "rs2::temporal_filter",
+    "rs2::hole_filling_filter",
+    "rs2::processing_block",
+    "rs2::stream_profile",
+    "rs2::options",
+    "rs2_log_to_console()",
+    "rs2_log_to_file()"
+  ]
+}

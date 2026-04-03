@@ -1,0 +1,170 @@
+---
+title: "Depth Quality Tool"
+description: "Measure and visualize depth accuracy, spatial noise, fill rate, and temporal noise to characterize and optimize your RealSense camera setup."
+---
+
+The Depth Quality Tool (`rs-depth-quality`) lets you quantitatively assess the quality of depth data produced by a RealSense camera. It calculates and displays several depth metrics in real time, and lets you export both the metrics and the raw data for offline analysis.
+
+For the full testing methodology behind these metrics, refer to the [RealSense Depth Quality Testing White Paper](https://dev.realsenseai.com/docs/camera-depth-testing-methodology/).
+
+## Launching the tool
+
+<Tabs>
+  <Tab title="Linux">
+    ```bash
+    rs-depth-quality
+    ```
+    Or if built from source:
+    ```bash
+    ./build/tools/depth-quality/rs-depth-quality
+    ```
+  </Tab>
+  <Tab title="Windows">
+    ```bat
+    rs-depth-quality.exe
+    ```
+  </Tab>
+</Tabs>
+
+## Camera placement quick start
+
+<Steps>
+  <Step title="Position the camera">
+    Place the depth camera between **0.3 and 2 meters** from a flat, non-reflective surface (a matte white wall works well). Highly reflective or transparent surfaces will produce unreliable readings.
+  </Step>
+  <Step title="Wait for surface recognition">
+    Hold the camera steady for several seconds. The tool will fit a plane to the depth data; a **yellow grid** appears in the 3D view once the surface has been recognized.
+  </Step>
+  <Step title="Minimize skew with the Angle metric">
+    Watch the **Angle** metric in the UI and rotate the camera until the angle is as close to 0° as possible. A perpendicular orientation to the target surface gives the most accurate depth readings.
+  </Step>
+  <Step title="Inspect the metrics">
+    Review the calculated depth quality metrics displayed in the panel. Expand each metric's row for a detailed description of how it is computed.
+  </Step>
+  <Step title="Provide a ground-truth distance for Z-Accuracy">
+    To compute **Z-Accuracy**, enable the **Ground Truth** field in the UI and enter the actual distance to the wall as measured with an external reference tool (e.g. a tape measure).
+  </Step>
+  <Step title="Record data">
+    Click **Start Record** to collect metrics and raw depth frames together in a file for offline analysis.
+  </Step>
+</Steps>
+
+## Features
+
+- 2D and 3D depth views
+- Plane fitting using the reconstructed surface
+- User-defined Region of Interest (ROI)
+- Export of metrics and device configuration
+- Direct access to depth sensor controls
+
+## Depth metrics reference
+
+<AccordionGroup>
+  <Accordion title="Fill Rate">
+    The percentage of valid (non-zero) depth pixels within the user-defined Region of Interest (ROI).
+
+    A low fill rate indicates that the camera is producing many invalid pixels in the scene — often caused by low-reflectance surfaces, overexposure, or objects at the boundary of the depth range.
+
+    **Target:** as high as possible for the target scene.
+  </Accordion>
+
+  <Accordion title="Distance to Target">
+    The estimated distance (in mm) from the camera to the average surface within the ROI, computed from the fitted plane.
+
+    - **N** — Normal of the fitted plane
+    - **P** — Center of the ROI (centroid)
+
+    Use this as a sanity check against your physical ground-truth measurement.
+  </Accordion>
+
+  <Accordion title="Plane Fit RMS Error (Spatial Noise)">
+    The RMS deviation of depth pixels from the fitted plane, expressed in mm.
+
+    For each pixel _i_ in the ROI, `Dist_i` is the signed distance from that pixel's 3D coordinates to the plane fit. The metric is:
+
+    ```
+    RMS = sqrt( sum( Dist_i^2 ) / N )
+    ```
+
+    A lower value means the depth surface is smoother and closer to a true flat plane. High values indicate spatial noise or vibration during measurement.
+  </Accordion>
+
+  <Accordion title="Sub-Pixel RMS Error">
+    A dimensionless measure of noise expressed in sub-pixel units of disparity — the native coordinate space of stereo-based depth cameras.
+
+    Key variables:
+    - **Z_i** — Depth value of the _i_-th pixel in the ROI (mm)
+    - **ZP_i** — Depth value of the _i_-th pixel projected onto the plane fit (mm)
+    - **BL** — Stereoscopic baseline (mm)
+    - **FL** — Focal length as a multiple of pixel width (pixels)
+    - **D_i** — Disparity of the _i_-th pixel
+    - **DP_i** — Disparity of the _i_-th plane-projected pixel
+
+    The disparity values are derived from depth:
+
+    ```
+    D_i  = (BL × FL) / Z_i
+    DP_i = (BL × FL) / ZP_i
+    ```
+
+    Sub-Pixel RMS is then:
+
+    ```
+    RMS = sqrt( sum( (D_i - DP_i)^2 ) / N )
+    ```
+
+    Values below 0.5 sub-pixel are generally considered good for production use.
+  </Accordion>
+
+  <Accordion title="Z-Accuracy">
+    Measures how close the camera's reported depth is to the true physical distance, expressed as a percentage.
+
+    **Requires a ground-truth value** entered in the UI. The tool computes the signed distance from each depth vertex to the fitted plane, then rotates those distances to account for any tilt between the fitted plane and the ground-truth plane.
+
+    ```
+    Z-Accuracy = 100 × median( (D'_i - GT) / GT )
+    ```
+
+    Where `D'_i` is the Z-error after rotating `D_i` to align with the ground truth plane, and `GT` is the ground-truth distance.
+
+    A value close to 0% means the camera reports distances that match physical reality. Negative values indicate the camera is reading shorter than the true distance; positive values indicate it reads farther.
+  </Accordion>
+
+  <Accordion title="Temporal Noise">
+    Measures pixel-level instability over time, computed from 40 consecutive frames.
+
+    - **STD_n** — Matrix of per-pixel standard deviation over N=40 frames
+    - **Median_n** — Matrix of per-pixel median over N=40 frames
+
+    ```
+    Temporal Noise (%) = median( STD_n / Median_n ) × 100
+    ```
+
+    Lower temporal noise means the camera produces more consistent depth readings frame-to-frame when pointed at a static scene. High temporal noise often indicates insufficient lighting, aggressive noise-reduction settings, or camera vibration.
+  </Accordion>
+</AccordionGroup>
+
+## Optimizing camera placement
+
+Use the metrics interactively to find the best camera position and orientation for your application:
+
+| Metric | What to adjust |
+|---|---|
+| **Angle** | Rotate the camera until as close to perpendicular to the target as possible |
+| **Fill Rate** | Move the camera closer, use a different surface material, or adjust exposure |
+| **Plane Fit RMS** | Stabilize the camera mount; increase averaging if the tool supports it |
+| **Sub-Pixel RMS** | Reduce distance to target; enable High Accuracy preset in viewer |
+| **Z-Accuracy** | Calibrate with accurate ground truth; run on-chip calibration if consistently off |
+| **Temporal Noise** | Ensure adequate infrared lighting; reduce gain; use the temporal post-processing filter |
+
+<Tip>
+  The tool provides access to depth sensor controls in the same panel as the metrics. You can change depth presets, laser power, and post-processing settings without restarting the tool.
+</Tip>
+
+## Exporting data
+
+Click **Start Record** to begin collecting both metric data and raw frames. Click **Stop Record** to save the output. The export includes:
+
+- Computed metric values over time (suitable for spreadsheet analysis)
+- Raw depth frames in the `.bag` format
+- The device configuration at the time of recording

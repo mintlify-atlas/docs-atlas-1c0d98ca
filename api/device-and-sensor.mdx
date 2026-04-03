@@ -1,0 +1,506 @@
+---
+title: "rs2::device and rs2::sensor"
+description: "Device and sensor management APIs for querying hardware capabilities, controlling options, and managing stream profiles."
+---
+
+Devices represent physical RealSense cameras. Each device exposes one or more sensors. Sensors are the streaming units that produce frames. Both inherit from `rs2::options`, giving them a shared interface for reading and writing camera controls.
+
+## rs2::device
+
+```cpp
+class device
+```
+
+Represents a physical RealSense device. Provides access to sensors, camera information, and hardware-level operations.
+
+<Warning>
+  When a pipeline is running, calling device API functions that control streams, activation state, or device configuration may cause undefined behavior. Use `pipeline_profile::get_device()` to inspect, not control, the device.
+</Warning>
+
+### query_sensors()
+
+```cpp
+std::vector<sensor> query_sensors() const
+```
+
+Returns all sensors belonging to this device.
+
+**Returns** `std::vector<rs2::sensor>` — the list of sensors on the device.
+
+### supports()
+
+```cpp
+bool supports(rs2_camera_info info) const
+```
+
+Checks if a specific camera info field is available and well-defined for this device.
+
+<ParamField path="info" type="rs2_camera_info">
+  The info field to check (e.g., `RS2_CAMERA_INFO_NAME`, `RS2_CAMERA_INFO_SERIAL_NUMBER`).
+</ParamField>
+
+**Returns** `bool` — `true` if the field is supported.
+
+### get_info()
+
+```cpp
+const char* get_info(rs2_camera_info info) const
+```
+
+Retrieves a camera information string.
+
+<ParamField path="info" type="rs2_camera_info">
+  The info field to retrieve. Common values:
+
+  | Value | Description |
+  |---|---|
+  | `RS2_CAMERA_INFO_NAME` | Product name |
+  | `RS2_CAMERA_INFO_SERIAL_NUMBER` | Serial number |
+  | `RS2_CAMERA_INFO_FIRMWARE_VERSION` | Firmware version |
+  | `RS2_CAMERA_INFO_CONNECTION_TYPE` | USB / GMSL / DDS |
+  | `RS2_CAMERA_INFO_PRODUCT_ID` | USB product ID |
+</ParamField>
+
+**Returns** `const char*` — the requested info string in a device-specific format.
+
+### get_type()
+
+```cpp
+std::string get_type() const
+```
+
+Returns the connection type of the device (e.g., `"USB"`, `"GMSL"`). Returns an empty string if not supported.
+
+### get_description()
+
+```cpp
+std::string get_description() const
+```
+
+Returns a one-line human-readable description in the format `"[<type>] <name> s/n <#>"`.
+
+### hardware_reset()
+
+```cpp
+void hardware_reset()
+```
+
+Sends a hardware reset request to the device. The device will disconnect and reconnect.
+
+### is_connected()
+
+```cpp
+bool is_connected() const
+```
+
+Returns `true` if the device is currently connected to the system.
+
+### first\<T\>()
+
+```cpp
+template<class T>
+T first() const
+```
+
+Returns the first sensor on the device that can be cast to type `T`. Throws if not found.
+
+### is\<T\>() / as\<T\>()
+
+```cpp
+template<class T> bool is() const
+template<class T> T as() const
+```
+
+Checks whether this device can be cast to a derived type (e.g., `rs2::updatable`, `rs2::auto_calibrated_device`), or performs the cast.
+
+---
+
+## rs2::sensor
+
+```cpp
+class sensor : public options
+```
+
+Represents one streaming unit within a device. Sensors produce frames and expose options for controlling hardware settings like exposure, gain, and white balance.
+
+### open()
+
+<CodeGroup>
+
+```cpp Single profile
+void open(const stream_profile& profile) const
+```
+
+```cpp Multiple profiles
+void open(const std::vector<stream_profile>& profiles) const
+```
+
+</CodeGroup>
+
+Opens the sensor for exclusive access and commits it to the given stream configuration. Must be called before `start()`.
+
+<ParamField path="profile" type="rs2::stream_profile">
+  Stream profile to configure the sensor with.
+</ParamField>
+
+<ParamField path="profiles" type="std::vector<rs2::stream_profile>">
+  Multiple profiles for interdependent streams, such as depth and infrared, that must be configured together.
+</ParamField>
+
+### close()
+
+```cpp
+void close() const
+```
+
+Releases exclusive access to the sensor and frees its resources.
+
+### start()
+
+```cpp
+template<class T>
+void start(T callback) const
+```
+
+Begins frame delivery to the provided callback. Call after `open()`.
+
+<ParamField path="callback" type="callable">
+  Any callable accepting `rs2::frame`. Called for each new frame from the sensor.
+</ParamField>
+
+### stop()
+
+```cpp
+void stop() const
+```
+
+Stops frame delivery. The sensor remains open until `close()` is called.
+
+### get_stream_profiles()
+
+```cpp
+std::vector<stream_profile> get_stream_profiles() const
+```
+
+Returns all stream profiles supported by the sensor.
+
+**Returns** `std::vector<rs2::stream_profile>` — available stream configurations.
+
+### get_active_streams()
+
+```cpp
+std::vector<stream_profile> get_active_streams() const
+```
+
+Returns the stream profiles currently active (i.e., the sensor is open and streaming with these profiles).
+
+**Returns** `std::vector<rs2::stream_profile>` — currently streaming profiles.
+
+### supports()
+
+```cpp
+bool supports(rs2_camera_info info) const
+```
+
+Checks if a specific camera info field is supported by this sensor.
+
+### get_info()
+
+```cpp
+const char* get_info(rs2_camera_info info) const
+```
+
+Retrieves a sensor-specific information string.
+
+### get_recommended_filters()
+
+```cpp
+std::vector<filter> get_recommended_filters() const
+```
+
+Returns the list of post-processing filters recommended by the sensor manufacturer for this sensor type.
+
+**Returns** `std::vector<rs2::filter>` — recommended processing blocks.
+
+### set_notifications_callback()
+
+```cpp
+template<class T>
+void set_notifications_callback(T callback) const
+```
+
+Registers a callback for sensor notifications (e.g., hardware errors, temperature warnings).
+
+<ParamField path="callback" type="callable">
+  Any callable accepting `rs2::notification`.
+</ParamField>
+
+### is\<T\>() / as\<T\>()
+
+```cpp
+template<class T> bool is() const
+template<class T> T as() const
+```
+
+Checks whether this sensor can be cast to a derived type (e.g., `rs2::depth_sensor`, `rs2::color_sensor`), or performs the cast.
+
+---
+
+## rs2::options
+
+```cpp
+class options
+```
+
+Mixin base class providing a unified options interface. Inherited by both `rs2::sensor` and `rs2::processing_block`.
+
+### supports()
+
+```cpp
+bool supports(rs2_option option) const
+```
+
+Returns `true` if the given option is supported.
+
+### get_option()
+
+```cpp
+float get_option(rs2_option option) const
+```
+
+Reads the current float value of an option.
+
+<ParamField path="option" type="rs2_option">
+  The option to query (e.g., `RS2_OPTION_EXPOSURE`, `RS2_OPTION_GAIN`).
+</ParamField>
+
+**Returns** `float` — current option value.
+
+### set_option()
+
+```cpp
+void set_option(rs2_option option, float value) const
+```
+
+Writes a new value to an option.
+
+<ParamField path="option" type="rs2_option">
+  The option to set.
+</ParamField>
+
+<ParamField path="value" type="float">
+  New value for the option.
+</ParamField>
+
+### get_option_range()
+
+```cpp
+option_range get_option_range(rs2_option option) const
+```
+
+Retrieves the valid range, step size, and default value for an option.
+
+**Returns** `rs2::option_range` — struct with `min`, `max`, `step`, and `def` fields.
+
+### get_option_description()
+
+```cpp
+const char* get_option_description(rs2_option option) const
+```
+
+Returns a human-readable description of the option.
+
+### is_option_read_only()
+
+```cpp
+bool is_option_read_only(rs2_option option) const
+```
+
+Returns `true` if the option cannot be written.
+
+### get_supported_options()
+
+```cpp
+std::vector<rs2_option> get_supported_options()
+```
+
+Returns a list of all option IDs supported by this sensor or processing block.
+
+---
+
+## Stream profile types
+
+### rs2::stream_profile
+
+```cpp
+class stream_profile
+```
+
+Base class describing a single stream's identity and properties.
+
+| Method | Signature | Description |
+|---|---|---|
+| `stream_type()` | `rs2_stream stream_type() const` | Stream type enum value |
+| `stream_index()` | `int stream_index() const` | Index within streams of the same type |
+| `format()` | `rs2_format format() const` | Pixel or data format |
+| `fps()` | `int fps() const` | Frames per second |
+| `unique_id()` | `int unique_id() const` | Unique profile ID assigned at creation |
+| `stream_name()` | `std::string stream_name() const` | Human-readable stream name |
+| `is_default()` | `bool is_default() const` | Whether this is the default profile for its type |
+| `get_extrinsics_to()` | `rs2_extrinsics get_extrinsics_to(const stream_profile& to) const` | Extrinsic transformation to another profile |
+| `is<T>()` | `template<class T> bool is() const` | Type check |
+| `as<T>()` | `template<class T> T as() const` | Type cast |
+
+### rs2::video_stream_profile
+
+```cpp
+class video_stream_profile : public stream_profile
+```
+
+Extends `stream_profile` with image resolution and intrinsics.
+
+```cpp
+explicit video_stream_profile(const stream_profile& sp)
+```
+
+| Method | Signature | Description |
+|---|---|---|
+| `width()` | `int width() const` | Image width in pixels |
+| `height()` | `int height() const` | Image height in pixels |
+| `get_intrinsics()` | `rs2_intrinsics get_intrinsics() const` | Camera intrinsic parameters |
+
+### rs2::motion_stream_profile
+
+```cpp
+class motion_stream_profile : public stream_profile
+```
+
+Extends `stream_profile` with IMU-specific intrinsic data.
+
+```cpp
+explicit motion_stream_profile(const stream_profile& sp)
+```
+
+| Method | Signature | Description |
+|---|---|---|
+| `get_motion_intrinsics()` | `rs2_motion_device_intrinsic get_motion_intrinsics() const` | Scale, bias, and covariance data for the motion sensor |
+
+---
+
+## Specialized sensor types
+
+These classes extend `rs2::sensor`. Use `sensor::as<T>()` to obtain them.
+
+<AccordionGroup>
+
+<Accordion title="rs2::depth_sensor">
+
+```cpp
+class depth_sensor : public sensor
+```
+
+Adds depth-specific functionality.
+
+```cpp
+float get_depth_scale() const
+```
+
+Returns the mapping from depth image units to meters. A depth value of `1` in the image corresponds to `get_depth_scale()` meters.
+
+</Accordion>
+
+<Accordion title="rs2::depth_stereo_sensor">
+
+```cpp
+class depth_stereo_sensor : public depth_sensor
+```
+
+```cpp
+float get_stereo_baseline() const
+```
+
+Returns the stereoscopic baseline distance between IR emitters.
+
+</Accordion>
+
+<Accordion title="rs2::color_sensor">
+
+```cpp
+class color_sensor : public sensor
+```
+
+Marker type for the color (RGB) sensor. No additional methods beyond `sensor`.
+
+</Accordion>
+
+<Accordion title="rs2::motion_sensor">
+
+```cpp
+class motion_sensor : public sensor
+```
+
+Marker type for IMU sensors (accelerometer/gyroscope). No additional methods beyond `sensor`.
+
+</Accordion>
+
+<Accordion title="rs2::roi_sensor">
+
+```cpp
+class roi_sensor : public sensor
+```
+
+Supports region-of-interest configuration for auto-exposure.
+
+```cpp
+void set_region_of_interest(const region_of_interest& roi)
+region_of_interest get_region_of_interest() const
+```
+
+</Accordion>
+
+</AccordionGroup>
+
+---
+
+## Usage example
+
+```cpp
+#include <librealsense2/rs.hpp>
+#include <iostream>
+
+int main() {
+    rs2::context ctx;
+    rs2::device_list devices = ctx.query_devices();
+
+    if (devices.size() == 0) {
+        std::cerr << "No device connected" << std::endl;
+        return 1;
+    }
+
+    rs2::device dev = devices[0];
+    std::cout << "Device: " << dev.get_info(RS2_CAMERA_INFO_NAME) << std::endl;
+
+    for (auto&& sensor : dev.query_sensors()) {
+        std::cout << "Sensor: " << sensor.get_info(RS2_CAMERA_INFO_NAME) << std::endl;
+
+        // Print supported stream profiles
+        for (auto&& profile : sensor.get_stream_profiles()) {
+            if (auto vp = profile.as<rs2::video_stream_profile>()) {
+                std::cout << "  " << rs2_stream_to_string(vp.stream_type())
+                          << " " << vp.width() << "x" << vp.height()
+                          << " @ " << vp.fps() << " fps"
+                          << " " << rs2_format_to_string(vp.format())
+                          << std::endl;
+            }
+        }
+
+        // Read and write an option
+        if (sensor.supports(RS2_OPTION_EXPOSURE)) {
+            float exposure = sensor.get_option(RS2_OPTION_EXPOSURE);
+            std::cout << "  Exposure: " << exposure << std::endl;
+        }
+    }
+
+    return 0;
+}
+```

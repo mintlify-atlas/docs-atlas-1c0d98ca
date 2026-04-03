@@ -1,0 +1,115 @@
+---
+title: "Introduction"
+description: "RealSense SDK 2.0 — a cross-platform library for streaming depth, color, and motion data from RealSense depth cameras."
+---
+
+RealSense SDK 2.0 (librealsense) gives you a unified API for capturing depth, color, infrared, and motion data from RealSense depth cameras. Whether you're building a robot that navigates autonomously, a 3D scanner, or a drone with obstacle avoidance, librealsense provides the tools you need.
+
+<CardGroup cols={2}>
+  <Card title="Installation" icon="download" href="/installation/linux">
+    Get the SDK installed on Linux, Windows, macOS, or Jetson in minutes
+  </Card>
+  <Card title="Core Concepts" icon="book" href="/concepts/api-architecture">
+    Understand the Pipeline API, sensors, frames, and processing blocks
+  </Card>
+  <Card title="API Reference" icon="code" href="/api/pipeline">
+    Full C++ and Python API documentation with type signatures
+  </Card>
+  <Card title="Examples" icon="play" href="/examples/overview">
+    Browse working code examples for common use cases
+  </Card>
+</CardGroup>
+
+## What is librealsense?
+
+librealsense is the official open-source SDK for RealSense depth cameras. It provides:
+
+- **Depth and color streaming** — synchronized frames from stereo depth and RGB sensors
+- **IMU data** — accelerometer and gyroscope streams for motion-aware applications
+- **Post-processing filters** — decimation, spatial, temporal, and hole-filling filters to improve depth quality
+- **Record and playback** — capture sessions to `.bag` files and replay them offline
+- **Multi-language support** — native C++ with wrappers for Python, C#, ROS 2, REST API, and more
+- **Cross-platform** — runs on Ubuntu, Windows, macOS, Jetson, and Raspberry Pi
+
+## Quick start
+
+<Steps>
+  <Step title="Install the SDK">
+    Choose your platform and follow the installation guide. The fastest option is to use a prebuilt package.
+
+    ```bash
+    # Ubuntu — install via APT
+    sudo apt-get install librealsense2-dkms librealsense2-utils librealsense2-dev
+    ```
+  </Step>
+  <Step title="Connect your camera">
+    Plug in your RealSense camera over USB 3.0. Run `rs-enumerate-devices` to verify it is detected.
+  </Step>
+  <Step title="Stream your first frames">
+    Use the Pipeline API to start streaming depth data in a few lines of code.
+
+    <CodeGroup>
+    ```cpp C++
+    #include <librealsense2/rs.hpp>
+    #include <iostream>
+
+    int main() {
+        rs2::pipeline p;
+        p.start();
+
+        while (true) {
+            rs2::frameset frames = p.wait_for_frames();
+            rs2::depth_frame depth = frames.get_depth_frame();
+            if (!depth) continue;
+
+            int w = depth.get_width(), h = depth.get_height();
+            float dist = depth.get_distance(w / 2, h / 2);
+            std::cout << "Distance to center: " << dist << " m\r";
+        }
+    }
+    ```
+    ```python Python
+    import pyrealsense2 as rs
+
+    pipeline = rs.pipeline()
+    pipeline.start()
+
+    try:
+        while True:
+            frames = pipeline.wait_for_frames()
+            depth_frame = frames.get_depth_frame()
+            if not depth_frame:
+                continue
+
+            w, h = depth_frame.get_width(), depth_frame.get_height()
+            dist = depth_frame.get_distance(w // 2, h // 2)
+            print(f"Distance to center: {dist:.3f} m", end="\r")
+    finally:
+        pipeline.stop()
+    ```
+    </CodeGroup>
+  </Step>
+  <Step title="Explore tools and examples">
+    Launch **RealSense Viewer** for an interactive stream visualization, or explore the [examples](/examples/overview) directory for more complete use cases.
+  </Step>
+</Steps>
+
+## Supported cameras
+
+| Model | Description |
+|-------|-------------|
+| **D555 PoE** | Power over Ethernet interface, industrial-grade |
+| **D457 GMSL/FAKRA** | High-bandwidth stereo, IP65 dust/water rated |
+| **D455** | Long-range (up to 10 m), global shutter, built-in IMU |
+| **D435if** | IR pass-filter variant, optimized for robotics |
+| **D405** | Short-range, sub-millimeter accuracy |
+
+## Supported platforms
+
+| Ubuntu | Windows | macOS | Jetson | Raspberry Pi |
+|--------|---------|-------|--------|--------------|
+| 18.04+ | 10/11   | High Sierra+ | TX2/Xavier/Orin | 3/4 |
+
+## License
+
+librealsense is released under the [Apache 2.0 License](https://www.apache.org/licenses/LICENSE-2.0).

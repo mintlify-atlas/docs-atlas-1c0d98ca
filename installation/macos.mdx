@@ -1,0 +1,130 @@
+---
+title: "Install on macOS"
+description: "Build librealsense from source on macOS using Homebrew, CMake, and libusb."
+---
+
+<Warning>
+  macOS support for the full range of librealsense functionality is not yet complete. Notable limitations in the current release:
+
+  - **RealSense Viewer is not supported** on macOS
+  - **Motion sensors (IMU) are disabled** on macOS
+
+  There are no prebuilt packages for macOS — you must build from source.
+</Warning>
+
+<Note>
+  For legacy devices (R200, ZR300), [legacy librealsense](https://github.com/realsenseai/librealsense/tree/legacy) offers a subset of SDK functionality on macOS.
+</Note>
+
+## Supported platforms
+
+- macOS 12 Monterey and newer
+
+<Warning>
+  On macOS 12+, most librealsense tools that use libusb must be run with **elevated privileges** (`sudo`). This is due to macOS USB security changes and the requirement to override the default UVC driver.
+
+  ```bash
+  sudo examples/rs-multicam
+  sudo examples/rs-enumerate-devices
+  sudo examples/rs-hello-realsense
+  sudo examples/rs-depth
+  ```
+</Warning>
+
+---
+
+## Build from source
+
+<Steps>
+  <Step title="Install Xcode command line tools">
+    ```bash
+    sudo xcode-select --install
+    ```
+
+    Alternatively, download Xcode 6.0+ from the App Store.
+  </Step>
+
+  <Step title="Install Homebrew">
+    If Homebrew is not already installed, follow the instructions at [brew.sh](https://brew.sh/).
+  </Step>
+
+  <Step title="Install dependencies via Homebrew">
+    ```bash
+    brew install cmake libusb pkg-config openssl
+    ```
+
+    <Note>
+      librealsense requires CMake 3.10+. If `brew` installs an older version, download the latest directly from [cmake.org](https://cmake.org/download/).
+    </Note>
+  </Step>
+
+  <Step title="Clone the repository">
+    ```bash
+    git clone https://github.com/realsenseai/librealsense.git
+    cd librealsense
+    ```
+  </Step>
+
+  <Step title="Configure with CMake">
+    Create a build directory and run CMake. The `FORCE_RSUSB_BACKEND` flag is required on macOS since native V4L2 kernel drivers are not available:
+
+    ```bash
+    mkdir build && cd build
+    sudo xcode-select --reset
+    cmake .. -DBUILD_EXAMPLES=true -DBUILD_GRAPHICAL_EXAMPLES=true -DFORCE_RSUSB_BACKEND=ON
+    ```
+  </Step>
+
+  <Step title="Build the project">
+    ```bash
+    make -j2
+    ```
+  </Step>
+</Steps>
+
+---
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="ld: library not found for -lusb-1.0">
+    This link error can occur on some Mac systems. Work around it by setting the `LIBRARY_PATH` environment variable before building:
+
+    ```bash
+    /bin/launchctl setenv LIBRARY_PATH /usr/local/lib
+    ```
+  </Accordion>
+
+  <Accordion title="Could NOT find OpenSSL">
+    This error typically occurs when `-DCHECK_FOR_UPDATES=ON` is set and CMake cannot locate the Homebrew-installed OpenSSL. Set the root directory explicitly:
+
+    ```bash
+    export OPENSSL_ROOT_DIR=$(brew --prefix openssl)
+    ```
+
+    Then re-run the CMake configure step.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Packaging your application
+
+If you are distributing an application that uses librealsense on macOS, you must bundle `libusb` with it.
+
+<Steps>
+  <Step title="Fix the dynamic library path">
+    Use `install_name_tool` to update the `libusb` path embedded in the librealsense dylib:
+
+    ```bash
+    install_name_tool -change \
+      /usr/local/opt/libusb/lib/libusb-1.0.0.dylib \
+      @rpath/libusb-1.0.0.dylib \
+      librealsense2.dylib
+    ```
+  </Step>
+
+  <Step title="Copy libraries to the app bundle">
+    Copy both `libusb-1.0.0.dylib` and `librealsense2.dylib` into your application's `Frameworks` folder.
+  </Step>
+</Steps>

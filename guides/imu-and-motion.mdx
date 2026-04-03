@@ -1,0 +1,273 @@
+---
+title: "IMU and motion data"
+description: "Read accelerometer and gyroscope data from the D435i and D455 using the motion stream API."
+---
+
+The **RealSense D435i** and **D455** include a [Bosch BMI055](https://www.bosch-sensortec.com/bst/products/all_products/bmi055) 6-axis inertial measurement unit (IMU) alongside the depth camera. Each IMU data packet is timestamped using the depth sensor hardware clock, enabling temporal synchronization between gyro, accelerometer, and depth frames.
+
+---
+
+## Supported devices
+
+| Device | IMU | Gyro rate | Accel rate |
+|---|---|---|---|
+| D435i | Bosch BMI055 | 200 / 400 Hz | 63 / 250 Hz |
+| D455 | Bosch BMI085 | 200 / 400 Hz | 63 / 250 Hz |
+
+<Note>
+The D435 (without the "i") does **not** include an IMU. Use `rs-enumerate-devices` to list the motion stream profiles available on your connected device.
+</Note>
+
+---
+
+## Coordinate system
+
+The IMU sensor location and orientation relative to the depth sensor are embedded in the sensor extrinsic data. The SDK applies the extrinsic matrix to each raw IMU sample so that the resulting orientation angles and acceleration vectors share the coordinate system with the depth sensor.
+
+```
+  +X → right
+  +Y → down
+  +Z → forward (into the scene)
+```
+
+This coordinate system is also compatible with the OpenCV pinhole camera model.
+
+<Warning>
+The accelerometer measures the **resisting force** against gravity, not gravitational acceleration directly. When the camera is stationary, the Y-axis reading is approximately **−9.8 m/s²** (force opposing gravity, which points downward in this coordinate system).
+</Warning>
+
+---
+
+## Enabling motion streams
+
+### Pipeline API
+
+```cpp
+#include <librealsense2/rs.hpp>
+
+rs2::pipeline pipe;
+rs2::config cfg;
+
+// Enable separate gyro and accelerometer streams
+cfg.enable_stream(RS2_STREAM_ACCEL, RS2_FORMAT_MOTION_XYZ32F);
+cfg.enable_stream(RS2_STREAM_GYRO,  RS2_FORMAT_MOTION_XYZ32F);
+
+pipe.start(cfg);
+```
+
+Some firmware revisions also expose a combined motion stream:
+
+```cpp
+cfg.enable_stream(RS2_STREAM_MOTION, RS2_FORMAT_COMBINED_MOTION);
+```
+
+<Tip>
+Check which streams your device supports before configuring. Use the helper below to avoid hardcoding the stream type.
+</Tip>
+
+### Checking device support at runtime
+
+```cpp
+bool check_imu_supported()
+{
+    bool found_gyro  = false;
+    bool found_accel = false;
+
+    rs2::context ctx;
+    for (auto dev : ctx.query_devices())
+    {
+        found_gyro  = false;
+        found_accel = false;
+        for (auto sensor : dev.query_sensors())
+        {
+            for (auto profile : sensor.get_stream_profiles())
+            {
+                if (profile.stream_type() == RS2_STREAM_GYRO)
+                    found_gyro = true;
+                if (profile.stream_type() == RS2_STREAM_ACCEL)
+                    found_accel = true;
+            }
+        }
+        if (found_gyro && found_accel)
+            return true;
+    }
+    return false;
+}
+```
+
+---
+
+## Reading motion frames
+
+### Callback-based (recommended)
+
+The IMU produces frames at its own rate, independent of the depth pipeline. Using a frame callback avoids blocking the main thread and ensures low latency.
+
+```cpp
+rs2::pipeline pipe;
+rs2::config cfg;
+cfg.enable_stream(RS2_STREAM_ACCEL, RS2_FORMAT_MOTION_XYZ32F);
+cfg.enable_stream(RS2_STREAM_GYRO,  RS2_FORMAT_MOTION_XYZ32F);
+
+pipe.start(cfg, [&](rs2::frame frame)
+{
+    auto motion = frame.as<rs2::motion_frame>();
+    if (!motion) return;
+
+    double    ts   = motion.get_timestamp();          // milliseconds
+    rs2_vector data = motion.get_motion_data();        // x, y, z
+
+    if (motion.get_profile().stream_type() == RS2_STREAM_GYRO
+        && motion.get_profile().format()    == RS2_FORMAT_MOTION_XYZ32F)
+    {
+        // Angular velocity in radians/second
+        std::cout << "Gyro  t=" << ts
+                  << "  x=" << data.x
+                  << "  y=" << data.y
+                  << "  z=" << data.z << "\n";
+    }
+
+    if (motion.get_profile().stream_type() == RS2_STREAM_ACCEL
+        && motion.get_profile().format()    == RS2_FORMAT_MOTION_XYZ32F)
+    {
+        // Linear acceleration in m/s²
+        std::cout << "Accel t=" << ts
+                  << "  x=" << data.x
+                  << "  y=" << data.y
+                  << "  z=" << data.z << "\n";
+    }
+});
+```
+
+### Pipeline API (frameset)
+
+If you are already using the pipeline and do not need low-latency IMU data, you can retrieve motion frames from the frameset:
+
+```cpp
+rs2::config cfg;
+cfg.enable_stream(RS2_STREAM_GYRO);
+cfg.enable_stream(RS2_STREAM_ACCEL);
+
+rs2::pipeline pipe;
+pipe.start(cfg);
+
+while (true)
+{
+    rs2::frameset frameset = pipe.wait_for_frames();
+
+    if (rs2::motion_frame accel = frameset.first_or_default(RS2_STREAM_ACCEL))
+    {
+        rs2_vector a = accel.get_motion_data();
+        // a.x, a.y, a.z in m/s²
+    }
+
+    if (rs2::motion_frame gyro = frameset.first_or_default(RS2_STREAM_GYRO))
+    {
+        rs2_vector g = gyro.get_motion_data();
+        // g.x, g.y, g.z in rad/s
+    }
+}
+```
+
+---
+
+## Frame timestamps and metadata
+
+Each `rs2::motion_frame` carries both a software timestamp and a hardware timestamp synchronized to the depth sensor clock:
+
+```cpp
+auto motion = frame.as<rs2::motion_frame>();
+
+// Software timestamp (milliseconds, system clock domain)
+double ts_ms = motion.get_timestamp();
+
+// Hardware timestamp (microseconds, sensor clock domain)
+// Use this when correlating with depth frames
+double hw_ts = motion.get_frame_metadata(RS2_FRAME_METADATA_SENSOR_TIMESTAMP);
+
+// Frame number (monotonically increasing per stream)
+unsigned long long fn = motion.get_frame_number();
+```
+
+<Note>
+The hardware timestamp domain (`RS2_TIMESTAMP_DOMAIN_HARDWARE_CLOCK`) is the correct domain for correlating IMU samples with depth frames. Both streams use the same depth sensor hardware clock.
+</Note>
+
+---
+
+## IMU calibration
+
+The D435i IMU sensor ships without internal calibration. This can manifest as non-zero gyroscope readings at rest (gyro drift) and gravity readings that deviate from 9.80665 m/s².
+
+The SDK ships a calibration tool that computes and stores IMU intrinsics in the device's NVRAM:
+
+```bash
+./rs-imu-calibration
+```
+
+Once stored, the SDK automatically applies the calibration to raw IMU samples on every subsequent use. The calibration corrects:
+- Scale factors per axis
+- Cross-axis coupling
+- Bias offsets
+- Noise and bias variances
+
+The depth↔IMU extrinsic (rigid body transformation between the two sensors) is pre-calculated from mechanical drawings and cannot be modified.
+
+---
+
+## Complementary filter example
+
+The `rs-motion` example in the SDK demonstrates a complementary filter that fuses gyroscope and accelerometer data to estimate camera orientation:
+
+```cpp
+class rotation_estimator
+{
+    float3 theta;          // current orientation estimate (roll, pitch, yaw)
+    float  alpha = 0.98f;  // gyro weight; (1 - alpha) = accelerometer weight
+    double last_ts_gyro = 0;
+
+public:
+    void process_gyro(rs2_vector gyro_data, double ts)
+    {
+        double dt = (ts - last_ts_gyro) / 1000.0;  // convert ms to seconds
+        last_ts_gyro = ts;
+
+        // Integrate angular velocity to get angle delta
+        float3 gyro_angle = { gyro_data.x, gyro_data.y, gyro_data.z };
+        gyro_angle = gyro_angle * static_cast<float>(dt);
+
+        theta.add(-gyro_angle.z, -gyro_angle.y, gyro_angle.x);
+    }
+
+    void process_accel(rs2_vector accel_data)
+    {
+        // Derive tilt angles from gravity vector
+        float3 accel_angle;
+        accel_angle.z = atan2(accel_data.y, accel_data.z);
+        accel_angle.x = atan2(accel_data.x,
+                               sqrt(accel_data.y * accel_data.y +
+                                    accel_data.z * accel_data.z));
+
+        // Complementary filter: high-pass on gyro (removes drift),
+        // low-pass on accelerometer (removes vibration noise)
+        theta.x = theta.x * alpha + accel_angle.x * (1 - alpha);
+        theta.z = theta.z * alpha + accel_angle.z * (1 - alpha);
+    }
+
+    float3 get_theta() { return theta; }
+};
+```
+
+The complementary filter uses a high-pass on gyro data (good short-term accuracy, prone to drift) and a low-pass on accelerometer data (good long-term stability, sensitive to vibration). `alpha = 0.98` gives the gyro 98% weight per sample, which works well for smooth motion.
+
+---
+
+## Related tools
+
+| Tool | Description |
+|---|---|
+| `rs-capture` | 2D visualization including IMU streams |
+| `rs-enumerate-devices` | Lists all motion stream profiles and supported FPS/formats |
+| `rs-data-collect` | Low-latency IMU capture; exports to CSV for analysis |
+| `realsense-viewer` | GUI with 2D IMU visualization |
+| `rs-motion` example | Full 3D camera orientation demo using complementary filter |

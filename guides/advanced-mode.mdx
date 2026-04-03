@@ -1,0 +1,273 @@
+---
+title: "Advanced mode"
+description: "Enable Advanced Mode on D400-series devices to access ASIC-level depth generation parameters and load or save JSON configuration presets."
+---
+
+Advanced Mode exposes the internal parameters of the D400-series depth ASIC that are not available through the standard sensor option API. These parameters control every stage of the stereo matching pipeline — from the initial disparity search to the final depth output.
+
+<Warning>
+Advanced Mode is intended for expert users who understand the depth processing pipeline. Incorrect values can degrade depth quality significantly. Always test changes against the Depth Quality Tool and keep a copy of the default preset before modifying parameters.
+</Warning>
+
+---
+
+## Prerequisites
+
+Advanced Mode is supported on D400-series devices (D415, D435, D435i, D455, etc.) only. To use it:
+
+1. Include the advanced mode headers:
+
+```cpp
+#include <librealsense2/rs.hpp>
+#include <librealsense2/rs_advanced_mode.hpp>
+```
+
+2. Link against `librealsense2` as normal. No additional library is required.
+
+---
+
+## Checking support and enabling Advanced Mode
+
+<Steps>
+  <Step title="Check whether the device supports Advanced Mode">
+    Not every device or firmware revision exposes Advanced Mode. Try to cast the device to `rs400::advanced_mode` and check whether the cast succeeded (the internal `_dev` pointer is non-null).
+
+    ```cpp
+    rs2::context ctx;
+    rs2::device dev = ctx.query_devices().front();
+
+    rs400::advanced_mode adv(dev);
+    if (!adv)
+    {
+        std::cerr << "This device does not support Advanced Mode\n";
+        return;
+    }
+    ```
+  </Step>
+  <Step title="Check whether Advanced Mode is currently enabled">
+    ```cpp
+    if (!adv.is_enabled())
+        std::cout << "Advanced Mode is currently disabled\n";
+    else
+        std::cout << "Advanced Mode is already enabled\n";
+    ```
+  </Step>
+  <Step title="Enable Advanced Mode">
+    Enabling Advanced Mode causes the device to reset. After the call returns, reconnect to the device.
+
+    ```cpp
+    if (!adv.is_enabled())
+    {
+        adv.toggle_advanced_mode(true);
+        // Device resets here. Re-enumerate and reconnect before continuing.
+    }
+    ```
+  </Step>
+</Steps>
+
+---
+
+## Key parameter groups
+
+Advanced Mode organizes parameters into named structs. Each struct maps to a functional block in the depth ASIC.
+
+<AccordionGroup>
+  <Accordion title="STDepthTableControl — depth output range and units">
+    Controls how raw disparity values are converted to depth output.
+
+    ```cpp
+    STDepthTableControl depth_table = adv.get_depth_table();
+
+    // depthUnits: depth scale in meters (e.g. 1000 = 1 mm per unit)
+    depth_table.depthUnits  = 1000;
+
+    // depthClampMin/Max: clip depth values outside this range (in depth units)
+    depth_table.depthClampMin = 0;
+    depth_table.depthClampMax = 65535;
+
+    // disparityMode: 0 = depth output, 1 = disparity output
+    depth_table.disparityMode = 0;
+
+    // disparityShift: shifts the disparity search range
+    depth_table.disparityShift = 0;
+
+    adv.set_depth_table(depth_table);
+    ```
+  </Accordion>
+  <Accordion title="STDepthControlGroup — stereo matching quality">
+    Controls thresholds used by the DeepSea stereo matching block to accept or reject disparity candidates.
+
+    | Field | Description |
+    |---|---|
+    | `plusIncrement` | Cost increment for the plus direction |
+    | `minusDecrement` | Cost decrement for the minus direction |
+    | `deepSeaMedianThreshold` | Median filter threshold for DeepSea |
+    | `scoreThreshA` / `scoreThreshB` | Acceptance thresholds for matching score |
+    | `textureDifferenceThreshold` | Minimum texture difference to consider a match valid |
+    | `textureCountThreshold` | Minimum number of valid texture points |
+    | `lrAgreeThreshold` | Left-right consistency check tolerance |
+
+    ```cpp
+    STDepthControlGroup dc = adv.get_depth_control();
+    dc.lrAgreeThreshold = 4;  // tighten L/R consistency
+    adv.set_depth_control(dc);
+    ```
+  </Accordion>
+  <Accordion title="STRsm — removal of spurious matches (RSM)">
+    The RSM block post-processes the disparity map to remove isolated or inconsistent pixels.
+
+    ```cpp
+    STRsm rsm = adv.get_rsm();
+    rsm.rsmBypass      = 0;      // 0 = RSM active, 1 = bypassed
+    rsm.diffThresh     = 4.0f;   // disparity difference threshold
+    rsm.removeThresh   = 2;      // minimum cluster size to keep
+    adv.set_rsm(rsm);
+    ```
+  </Accordion>
+  <Accordion title="STAEControl — auto-exposure set point">
+    Sets the target mean intensity used by the auto-exposure algorithm.
+
+    ```cpp
+    STAEControl ae = adv.get_ae_control();
+    ae.meanIntensitySetPoint = 1536;  // target mean pixel intensity
+    adv.set_ae_control(ae);
+    ```
+  </Accordion>
+  <Accordion title="STHdad — HDAD cost function weights">
+    Controls the relative weight of Census and AD (Absolute Difference) cost functions in the stereo matching.
+
+    ```cpp
+    STHdad hdad = adv.get_hdad();
+    hdad.lambdaCensus = 26.0f;  // Census transform weight
+    hdad.lambdaAD     = 0.0f;   // AD term weight (0 = census only)
+    hdad.ignoreSAD    = 0;
+    adv.set_hdad(hdad);
+    ```
+  </Accordion>
+  <Accordion title="STCensusRadius — Census transform window size">
+    Sets the horizontal (`uDiameter`) and vertical (`vDiameter`) radius of the Census transform window used for matching.
+
+    ```cpp
+    STCensusRadius cr = adv.get_census();
+    cr.uDiameter = 9;
+    cr.vDiameter = 9;
+    adv.set_census(cr);
+    ```
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Loading and saving JSON presets
+
+`rs400::advanced_mode` inherits from `rs2::serializable_device`, which provides `serialize_json()` and `load_json()`. All Advanced Mode parameters can be serialized to a JSON string and reloaded later — including factory presets distributed as `.json` files.
+
+### Save the current configuration to a file
+
+```cpp
+#include <fstream>
+
+std::string json_str = adv.serialize_json();
+
+std::ofstream file("my_preset.json");
+file << json_str;
+file.close();
+```
+
+### Load a preset from a file
+
+```cpp
+#include <fstream>
+#include <sstream>
+
+std::ifstream file("my_preset.json");
+std::ostringstream buf;
+buf << file.rdbuf();
+std::string json_str = buf.str();
+
+adv.load_json(json_str);
+```
+
+### Built-in visual presets
+
+The SDK exposes named presets via the standard option API (no Advanced Mode required):
+
+```cpp
+rs2::sensor depth_sensor = /* ... */;
+depth_sensor.set_option(RS2_OPTION_VISUAL_PRESET,
+                        RS2_RS400_VISUAL_PRESET_HIGH_ACCURACY);
+```
+
+Available presets for D400 devices:
+
+| Preset constant | Use case |
+|---|---|
+| `RS2_RS400_VISUAL_PRESET_DEFAULT` | Balanced quality and range |
+| `RS2_RS400_VISUAL_PRESET_HIGH_ACCURACY` | Maximizes depth accuracy; reduces fill rate |
+| `RS2_RS400_VISUAL_PRESET_HIGH_DENSITY` | Maximizes fill rate; accepts lower per-pixel accuracy |
+| `RS2_RS400_VISUAL_PRESET_MEDIUM_DENSITY` | Balanced preset between the two extremes |
+
+---
+
+## Disabling Advanced Mode
+
+```cpp
+adv.toggle_advanced_mode(false);
+// Device resets. Reconnect before streaming.
+```
+
+After disabling, all parameters revert to firmware defaults and the device leaves the advanced mode state.
+
+---
+
+## Complete example
+
+```cpp
+#include <librealsense2/rs.hpp>
+#include <librealsense2/rs_advanced_mode.hpp>
+#include <iostream>
+#include <fstream>
+#include <sstream>
+
+int main()
+{
+    rs2::context ctx;
+    auto devices = ctx.query_devices();
+    if (devices.size() == 0)
+    {
+        std::cerr << "No device connected\n";
+        return 1;
+    }
+
+    rs400::advanced_mode adv(devices[0]);
+    if (!adv)
+    {
+        std::cerr << "Device does not support Advanced Mode\n";
+        return 1;
+    }
+
+    // Enable if needed (causes device reset)
+    if (!adv.is_enabled())
+    {
+        std::cout << "Enabling Advanced Mode...\n";
+        adv.toggle_advanced_mode(true);
+        // Re-enumerate after reset
+        std::this_thread::sleep_for(std::chrono::seconds(2));
+        adv = rs400::advanced_mode(ctx.query_devices().front());
+    }
+
+    // Read and modify the depth table
+    STDepthTableControl dt = adv.get_depth_table();
+    std::cout << "Depth units: " << dt.depthUnits << "\n";
+    dt.depthClampMax = 10000;  // clamp to 10 m
+    adv.set_depth_table(dt);
+
+    // Save configuration to file
+    std::string json = adv.serialize_json();
+    std::ofstream out("current_config.json");
+    out << json;
+    std::cout << "Configuration saved to current_config.json\n";
+
+    return 0;
+}
+```

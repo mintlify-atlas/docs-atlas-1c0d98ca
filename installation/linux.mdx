@@ -1,0 +1,290 @@
+---
+title: "Install on Linux"
+description: "Install librealsense on Ubuntu 20/22/24 LTS using APT packages or build from source."
+---
+
+<Note>
+  Running RealSense depth cameras on Linux requires patching and inserting modified kernel drivers. Some OEM/vendor systems lock the kernel for modifications — unlocking this capability may require changes to BIOS settings.
+</Note>
+
+<Warning>
+  Due to the USB 3.0 translation layer between native hardware and virtual machines, the librealsense team does not support installation in a VM. If you must use a VM, VMware Workstation Player is preferred over Oracle VirtualBox. Connect the camera to a USB 3.0 port on the host.
+</Warning>
+
+## Supported platforms
+
+- Ubuntu 20 LTS (Focal)
+- Ubuntu 22 LTS (Jammy)
+- Ubuntu 24 LTS (Noble)
+- Intel x86/AMD64 and ARM architectures
+
+<Note>
+  For end-of-life Ubuntu versions, use the following releases: Ubuntu 16 → [v2.51.1](https://github.com/realsenseai/librealsense/releases/tag/v2.51.1), Ubuntu 18 → [v2.55.1](https://github.com/realsenseai/librealsense/releases/tag/v2.55.1).
+</Note>
+
+<Tip>
+  For NVIDIA Jetson devices, see the [Jetson installation guide](/installation/jetson) instead.
+</Tip>
+
+---
+
+<Tabs>
+  <Tab title="APT (recommended)">
+
+The APT distribution is the preferred installation method for Ubuntu. It deploys udev rules, builds and activates kernel modules, and installs the runtime library and tools automatically.
+
+<Steps>
+  <Step title="Register the repository key">
+    ```bash
+    sudo mkdir -p /etc/apt/keyrings
+
+    curl -sSf https://librealsense.realsenseai.com/Debian/librealsenseai.asc | \
+      gpg --dearmor | sudo tee /etc/apt/keyrings/librealsenseai.gpg > /dev/null
+    ```
+  </Step>
+
+  <Step title="Add the APT repository">
+    Ensure HTTPS transport is available, then add the repository:
+
+    ```bash
+    sudo apt-get install apt-transport-https
+
+    echo "deb [signed-by=/etc/apt/keyrings/librealsenseai.gpg] https://librealsense.realsenseai.com/Debian/apt-repo $(lsb_release -cs) main" | \
+      sudo tee /etc/apt/sources.list.d/librealsense.list
+
+    sudo apt-get update
+    ```
+  </Step>
+
+  <Step title="Install the SDK packages">
+    Install the kernel driver and utilities:
+
+    ```bash
+    sudo apt-get install librealsense2-dkms
+    sudo apt-get install librealsense2-utils
+    ```
+
+    Optionally install developer and debug packages:
+
+    ```bash
+    sudo apt-get install librealsense2-dev
+    sudo apt-get install librealsense2-dbg
+    ```
+
+    With `librealsense2-dev` installed, you can compile your application using:
+
+    ```bash
+    g++ -std=c++11 filename.cpp -lrealsense2
+    ```
+  </Step>
+
+  <Step title="Verify the installation">
+    Reconnect your RealSense depth camera, then run:
+
+    ```bash
+    realsense-viewer
+    ```
+
+    Verify the patched kernel driver is active:
+
+    ```bash
+    modinfo uvcvideo | grep "version:"
+    ```
+
+    The output should include the string `realsense`.
+  </Step>
+</Steps>
+
+### Package reference
+
+| Package | Content | Depends on |
+|---------|---------|------------|
+| `librealsense2-udev-rules` | Configures RealSense device permissions at the kernel level | — |
+| `librealsense2-dkms` | DKMS package for depth camera kernel extensions | `librealsense2-udev-rules` |
+| `librealsense2` | SDK runtime (`.so`) and configuration files | `librealsense2-udev-rules` |
+| `librealsense2-utils` | Demos and tools | `librealsense2` |
+| `librealsense2-dev` | Header files and symbolic link for developers | `librealsense2` |
+| `librealsense2-dbg` | Debug symbols | `librealsense2` |
+| `librealsense2-gl` | GLSL extension module runtime | `librealsense2` |
+| `librealsense2-gl-dev` | GLSL development headers | `librealsense2` |
+| `librealsense2-gl-dbg` | GLSL debug symbols | `librealsense2` |
+
+### Upgrading packages
+
+```bash
+sudo apt-get update
+sudo apt-get upgrade
+```
+
+To upgrade specific packages only:
+
+```bash
+sudo apt-get --only-upgrade install librealsense2-utils librealsense2-dkms
+```
+
+### Uninstalling packages
+
+<Warning>
+  Removing a Debian package is only allowed when no other installed packages depend on it. For example, removing `librealsense2-udev-rules` requires `librealsense2` to be removed first.
+</Warning>
+
+Remove a single package:
+
+```bash
+sudo apt-get purge <package-name>
+```
+
+Remove all RealSense SDK packages:
+
+```bash
+dpkg -l | grep "realsense" | cut -d " " -f 3 | xargs sudo dpkg --purge
+```
+
+  </Tab>
+  <Tab title="Build from source">
+
+Build from source when you need a non-LTS kernel version, want to integrate custom patches, or need to adjust drivers for alternative distributions.
+
+<Steps>
+  <Step title="Update the system and install dependencies">
+    ```bash
+    sudo apt-get update && sudo apt-get upgrade
+    ```
+
+    Install core build dependencies:
+
+    ```bash
+    sudo apt-get install libssl-dev libusb-1.0-0-dev libudev-dev pkg-config libgtk-3-dev
+    ```
+
+    Install build tools:
+
+    ```bash
+    sudo apt-get install git wget cmake build-essential
+    ```
+
+    Install OpenGL/display libraries (required for graphical examples):
+
+    ```bash
+    sudo apt-get install libglfw3-dev libgl1-mesa-dev libglu1-mesa-dev at
+    ```
+
+    <Note>
+      `libudev-dev` is optional but recommended. With it installed, the SDK uses an event-driven approach for USB device detection. Without it, a timer polling approach is used instead.
+    </Note>
+
+    <Note>
+      Certain CMake flags (such as `-DCUDA`) require CMake 3.8+. The version available via `apt` for Ubuntu LTS may be older — download a newer version from [cmake.org](https://cmake.org/download/) if needed.
+    </Note>
+  </Step>
+
+  <Step title="Clone the repository">
+    ```bash
+    git clone https://github.com/realsenseai/librealsense.git
+    cd librealsense
+    ```
+  </Step>
+
+  <Step title="Set up udev rules">
+    Unplug any connected RealSense cameras, then run:
+
+    ```bash
+    ./scripts/setup_udev_rules.sh
+    ```
+
+    To remove the rules later:
+
+    ```bash
+    ./scripts/setup_udev_rules.sh --uninstall
+    ```
+  </Step>
+
+  <Step title="Patch and build kernel modules">
+    Apply the appropriate patch script for your kernel version.
+
+    For Ubuntu 20/22/24 with LTS HWE kernels (5.15, 5.19, 6.5, 6.8, 6.11, 6.14):
+
+    ```bash
+    ./scripts/patch-realsense-ubuntu-lts-hwe.sh
+    ```
+
+    For Ubuntu 20 with older LTS kernels (< 5.13):
+
+    ```bash
+    ./scripts/patch-realsense-ubuntu-lts.sh
+    ```
+
+    The script downloads, patches, and builds the RealSense-affected kernel modules (primarily UVC drivers), then attempts to insert the patched module. If insertion fails, the original modules are restored.
+
+    Verify the patched driver loaded successfully:
+
+    ```bash
+    sudo dmesg | tail -n 50
+    ```
+
+    The log should show that a new `uvcvideo` driver has been registered.
+  </Step>
+
+  <Step title="Build the SDK">
+    Create a build directory:
+
+    ```bash
+    mkdir build && cd build
+    ```
+
+    Configure with CMake. Choose the options that fit your use case:
+
+    <CodeGroup>
+      ```bash Core library only
+      cmake ../
+      ```
+
+      ```bash With examples and demos
+      cmake ../ -DBUILD_EXAMPLES=true
+      ```
+
+      ```bash Headless (no OpenGL)
+      cmake ../ -DBUILD_EXAMPLES=true -DBUILD_GRAPHICAL_EXAMPLES=false
+      ```
+
+      ```bash Release build with examples
+      cmake ../ -DBUILD_EXAMPLES=true -DCMAKE_BUILD_TYPE=Release
+      ```
+    </CodeGroup>
+
+    Build and install:
+
+    ```bash
+    sudo make uninstall && make clean && make && sudo make install
+    ```
+
+    On multi-core systems, use parallel compilation:
+
+    ```bash
+    make -j$(($(nproc)-1)) && sudo make install
+    ```
+
+    Installed locations:
+    - Shared object: `/usr/local/lib`
+    - Header files: `/usr/local/include`
+    - Binaries and tools: `/usr/local/bin`
+  </Step>
+</Steps>
+
+  </Tab>
+</Tabs>
+
+---
+
+## Troubleshooting
+
+| Error | Cause | Fix |
+|-------|-------|-----|
+| `Multiple realsense udev-rules were found!` | Both Debian and manual-from-source installations are present | Remove the unneeded installation |
+| `git.launchpad... access timeout` | Behind a firewall | Configure a proxy server |
+| `uvcvideo: module verification failed: signature and/or required key missing - tainting kernel` | Standard warning since kernel 4.4-30+ | Notification only — does not affect functionality |
+| `uvc kernel module is not loaded` | Patched module is incompatible with resident kernel | Verify kernel version with `uname -r`, then revert and re-patch |
+| `fatal error: openssl/opensslv.h` | Missing OpenSSL dependency | `sudo apt-get install libssl-dev` |
+| Build failure: `fastrtps` / `fastcdr` dependency | SDK cannot find eProsima Fast-DDS | Build with `-DBUILD_WITH_DDS=OFF` |
+| Build failure: `curl` dependency | SDK cannot find libcurl | Build with `-DCHECK_FOR_UPDATES=OFF` |
+| `gcc: internal compiler error` | Insufficient memory or swap space | Close other applications; in a VM, increase RAM to at least 2 GB |

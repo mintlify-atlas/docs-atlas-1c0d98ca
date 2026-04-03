@@ -1,0 +1,239 @@
+---
+title: "Python API Overview"
+description: "Complete reference for the pyrealsense2 Python wrapper — installation, module structure, available classes, NumPy integration, and error handling."
+---
+
+The `pyrealsense2` package exposes the full RealSense SDK 2.0 C++ API to Python via [pybind11](https://github.com/pybind/pybind11). Every class, method name, and parameter maps directly to its C++ counterpart, so the C++ documentation and the Python documentation are interchangeable.
+
+## Installation
+
+```bash
+pip install pyrealsense2
+```
+
+An early-access beta channel is also available:
+
+```bash
+pip install pyrealsense2-beta
+```
+
+<Note>
+Pre-built wheels are published for Python 3.10, 3.11, 3.12, 3.13, and 3.14 on Windows (x86 and x64) and Linux (x86\_64). Python 3.9 wheels are available in versions ≤ 2.57.4; Python 3.8 in versions ≤ 2.55.2.
+</Note>
+
+### Building from source
+
+```bash
+git clone https://github.com/realsenseai/librealsense.git
+cd librealsense && mkdir build && cd build
+cmake ../ -DBUILD_PYTHON_BINDINGS:bool=true -DPYTHON_EXECUTABLE=$(which python3)
+make -j4 && sudo make install
+export PYTHONPATH=$PYTHONPATH:/usr/local/lib
+```
+
+---
+
+## Importing the module
+
+```python
+import pyrealsense2 as rs
+
+print(rs.__version__)       # e.g. "2.55.1"
+print(rs.__full_version__)  # full build string
+```
+
+The conventional alias is `rs`. All examples in this reference use that alias.
+
+---
+
+## How the Python API mirrors the C++
+
+The Python bindings are generated automatically by pybind11 from the C++ headers. Rules:
+
+| C++ pattern | Python equivalent |
+|---|---|
+| `rs2::pipeline` | `rs.pipeline` |
+| `rs2::config` | `rs.config` |
+| `rs2_stream::RS2_STREAM_DEPTH` | `rs.stream.depth` |
+| `rs2_format::RS2_FORMAT_Z16` | `rs.format.z16` |
+| Method `get_foo()` | Both `get_foo()` and read-only property `.foo` |
+| `rs2::frame::as<rs2::depth_frame>()` | `frame.as_depth_frame()` via `BIND_DOWNCAST` |
+
+Every `get_*` accessor on a frame or profile also has a matching read-only property alias, so `frame.get_timestamp()` and `frame.timestamp` are equivalent.
+
+---
+
+## Available classes
+
+<Tabs>
+  <Tab title="Pipeline & Config">
+
+| Class | Description |
+|---|---|
+| `rs.pipeline` | Manages the streaming loop — start, stop, and frame retrieval |
+| `rs.config` | Configures stream parameters before `pipeline.start()` |
+| `rs.pipeline_profile` | Result of `start()` — active streams and the selected device |
+| `rs.pipeline_wrapper` | Internal helper for resolving a config against a pipeline |
+| `rs.context` | Owns handles to all connected devices; required for multi-camera scenarios |
+| `rs.device_hub` | Waits for devices to connect or reconnect |
+
+  </Tab>
+  <Tab title="Devices & Sensors">
+
+| Class | Description |
+|---|---|
+| `rs.device` | Represents a physical RealSense camera |
+| `rs.device_list` | Iterable collection returned by `context.query_devices()` |
+| `rs.sensor` | Individual sensor on a device (depth, color, IMU, …) |
+| `rs.stream_profile` | Describes a stream's type, format, and frame rate |
+| `rs.video_stream_profile` | `stream_profile` with width, height, and intrinsics |
+| `rs.motion_stream_profile` | `stream_profile` with IMU-specific motion intrinsics |
+
+  </Tab>
+  <Tab title="Frames">
+
+| Class | Description |
+|---|---|
+| `rs.frame` | Base class; carries timestamp, frame number, and raw data |
+| `rs.video_frame` | Adds width, height, stride, and bytes-per-pixel |
+| `rs.depth_frame` | Extends `video_frame` with `get_distance(x, y)` |
+| `rs.motion_frame` | Carries accelerometer or gyroscope data |
+| `rs.pose_frame` | Carries T265-style 6-DoF pose data |
+| `rs.frameset` | Time-synchronized set of frames from all enabled streams |
+| `rs.points` | Point cloud produced by `rs.pointcloud.calculate()` |
+
+  </Tab>
+  <Tab title="Processing">
+
+| Class | Description |
+|---|---|
+| `rs.colorizer` | Converts a depth frame to a color-mapped `video_frame` |
+| `rs.align` | Spatially aligns one stream to another |
+| `rs.pointcloud` | Generates 3-D point clouds from depth frames |
+| `rs.decimation_filter` | Downsamples using the per-block median |
+| `rs.spatial_filter` | Edge-preserving spatial smoothing |
+| `rs.temporal_filter` | Inter-frame smoothing with configurable persistence |
+| `rs.hole_filling_filter` | Fills invalid pixels from neighboring values |
+| `rs.threshold_filter` | Removes depth values outside a min/max range |
+| `rs.disparity_transform` | Converts between depth and disparity representations |
+| `rs.hdr_merge` | Merges frames with different HDR sequence IDs |
+
+  </Tab>
+</Tabs>
+
+---
+
+## Minimal streaming example
+
+```python
+import pyrealsense2 as rs
+
+pipeline = rs.pipeline()
+pipeline.start()
+
+try:
+    while True:
+        frames = pipeline.wait_for_frames()
+        depth = frames.get_depth_frame()
+        if not depth:
+            continue
+        dist = depth.get_distance(320, 240)  # metres at image centre
+        print(f"Centre depth: {dist:.3f} m")
+finally:
+    pipeline.stop()
+```
+
+---
+
+## Working with NumPy arrays
+
+All frame types implement the Python **buffer protocol**, so you can wrap them in a NumPy array with zero data copying:
+
+```python
+import pyrealsense2 as rs
+import numpy as np
+
+pipeline = rs.pipeline()
+config = rs.config()
+config.enable_stream(rs.stream.depth, 640, 480, rs.format.z16, 30)
+config.enable_stream(rs.stream.color, 640, 480, rs.format.bgr8, 30)
+pipeline.start(config)
+
+frames = pipeline.wait_for_frames()
+depth_frame = frames.get_depth_frame()
+color_frame = frames.get_color_frame()
+
+# Zero-copy — wraps the SDK buffer directly
+depth_image = np.asanyarray(depth_frame.get_data())  # shape (480, 640),   dtype uint16
+color_image = np.asanyarray(color_frame.get_data())  # shape (480, 640, 3), dtype uint8
+
+pipeline.stop()
+```
+
+<Tip>
+`np.asanyarray()` (not `np.array()`) is recommended because it preserves subclasses and avoids an unnecessary copy when the input already satisfies the array interface.
+</Tip>
+
+The buffer shape the SDK exposes depends on the pixel format:
+
+| Format | NumPy shape | dtype |
+|---|---|---|
+| `rs.format.z16` | `(H, W)` | `uint16` |
+| `rs.format.bgr8` / `rs.format.rgb8` | `(H, W, 3)` | `uint8` |
+| `rs.format.bgra8` / `rs.format.rgba8` | `(H, W, 4)` | `uint8` |
+| `rs.format.y8` | `(H, W)` | `uint8` |
+| `rs.format.y16` | `(H, W)` | `uint16` |
+
+---
+
+## Logging
+
+```python
+import pyrealsense2 as rs
+
+# Mirror SDK logs to stderr
+rs.log_to_console(rs.log_severity.warn)
+
+# Or write to a file
+rs.log_to_file(rs.log_severity.debug, "realsense.log")
+
+# Custom Python callback
+def on_log(severity, msg):
+    print(f"[{severity}] {msg}")
+
+rs.log_to_callback(rs.log_severity.info, on_log)
+
+# Emit a log entry from application code
+rs.log(rs.log_severity.info, "Pipeline started")
+```
+
+---
+
+## Error handling
+
+SDK errors surface as Python exceptions. Any call to a C++ method that raises an `rs2::error` is automatically converted to a Python `RuntimeError` with a descriptive message:
+
+```python
+import pyrealsense2 as rs
+
+pipeline = rs.pipeline()
+
+try:
+    pipeline.start()
+    pipeline.start()          # raises — pipeline already started
+except RuntimeError as e:
+    print(f"SDK error: {e}")
+finally:
+    pipeline.stop()
+```
+
+<Note>
+There is no separate `rs.error` exception class in the Python bindings. All SDK errors are raised as standard Python `RuntimeError` instances.
+</Note>
+
+Common error scenarios:
+
+- **No device connected** — `pipeline.start()` raises `RuntimeError` if no RealSense device is found.
+- **Device already in use** — another process owns exclusive access to the sensor.
+- **Unsupported stream** — calling `enable_stream()` with parameters the device does not support, followed by `start()`, raises at start time.
+- **Timeout** — `pipeline.wait_for_frames(timeout_ms=5000)` raises if no frame arrives within the timeout.

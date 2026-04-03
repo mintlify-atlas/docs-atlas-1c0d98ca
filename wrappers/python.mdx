@@ -1,0 +1,288 @@
+---
+title: "Python wrapper"
+description: "Use pyrealsense2 to work with RealSense cameras from Python."
+---
+
+The `pyrealsense2` package exposes the full RealSense SDK 2.0 API to Python 3. It is available as a pre-built wheel on PyPI, so no C++ build step is needed for most platforms.
+
+<Note>
+  Throughout the API, `pyrealsense2` is imported as `rs` by convention. All examples on this page follow that pattern.
+</Note>
+
+## Installation
+
+<Tabs>
+  <Tab title="Stable">
+    ```bash
+    pip install pyrealsense2
+    ```
+
+    Supports Python 3.10, 3.11, 3.12, 3.13, and 3.14 on Windows (x86 and x64) and Linux.
+  </Tab>
+  <Tab title="Beta">
+    ```bash
+    pip install pyrealsense2-beta
+    ```
+
+    Early access to new SDK features. May contain breaking changes.
+  </Tab>
+</Tabs>
+
+<Note>
+  EOL Python version support:
+  - Python 3.9: available in `pyrealsense2` versions ≤ 2.57.4
+  - Python 3.8: available in `pyrealsense2` versions ≤ 2.55.2
+  - Python 3.7: available in `pyrealsense2` versions ≤ 2.55.1
+</Note>
+
+## Building from source
+
+If you need a version not available on PyPI, or want to build for a non-x86 architecture (such as ARM), you can compile the bindings from the librealsense source tree.
+
+<Tabs>
+  <Tab title="Ubuntu LTS">
+    <Steps>
+      <Step title="Update packages and install Python dev headers">
+        ```bash
+        sudo apt-get update && sudo apt-get upgrade
+        sudo apt-get install python3 python3-dev
+        ```
+      </Step>
+      <Step title="Clone the repository">
+        ```bash
+        git clone https://github.com/realsenseai/librealsense.git
+        cd librealsense
+        ```
+      </Step>
+      <Step title="Configure and build">
+        ```bash
+        mkdir build && cd build
+        cmake ../ -DBUILD_PYTHON_BINDINGS:bool=true -DPYTHON_EXECUTABLE=$(which python3)
+        make -j4
+        sudo make install
+        ```
+
+        To produce a self-contained (statically linked) library, add `-DBUILD_SHARED_LIBS=false` to the `cmake` command.
+      </Step>
+      <Step title="Update PYTHONPATH">
+        ```bash
+        export PYTHONPATH=$PYTHONPATH:/usr/local/lib
+        ```
+
+        If the above path does not work, try:
+        ```bash
+        export PYTHONPATH=$PYTHONPATH:/usr/local/lib/<python-version>/pyrealsense2
+        ```
+      </Step>
+    </Steps>
+  </Tab>
+  <Tab title="Windows">
+    <Steps>
+      <Step title="Install Python 3 for Windows">
+        Download from [python.org](https://www.python.org/downloads/windows/). The precompiled binaries shipped with the SDK installer assume Python 3.11.
+      </Step>
+      <Step title="Generate the Visual Studio solution">
+        In `cmake-gui`, enable `BUILD_PYTHON_BINDINGS`. For a static build, also set `-DBUILD_SHARED_LIBS=false`.
+
+        To target a specific Python installation use:
+        ```
+        -DPYTHON_EXECUTABLE=C:/Python311/python.exe
+        ```
+      </Step>
+      <Step title="Build the pyrealsense2 project">
+        Open `realsense2.sln` in Visual Studio and build the `pyrealsense2` project.
+      </Step>
+      <Step title="Copy the output">
+        Copy `pyrealsense2.pyd` from the build output directory (e.g., `build\x64-Release\Release\`) to your Python `site-packages` directory (e.g., `C:\Python311\Lib\site-packages`).
+
+        Alternatively, copy both `realsense2.dll` and `pyrealsense2.pyd` next to your script.
+      </Step>
+    </Steps>
+
+    <Warning>
+      The error `ImportError: DLL load failed: The specified module could not be found` usually indicates a Python version mismatch or an x86/x64 architecture mismatch between the DLL and your Python interpreter.
+    </Warning>
+  </Tab>
+</Tabs>
+
+## Basic usage
+
+### Streaming depth frames with the pipeline
+
+The `rs.pipeline` is the recommended entry point for most applications. Call `wait_for_frames()` to block until a new coherent set of frames is ready.
+
+```python
+import pyrealsense2 as rs
+
+# Configure a 640x480 depth stream at 30 FPS
+pipeline = rs.pipeline()
+config = rs.config()
+config.enable_stream(rs.stream.depth, 640, 480, rs.format.z16, 30)
+
+pipeline.start(config)
+
+try:
+    while True:
+        frames = pipeline.wait_for_frames()
+        depth = frames.get_depth_frame()
+        if not depth:
+            continue
+
+        # get_distance returns the depth in metres at a pixel coordinate
+        dist = depth.get_distance(320, 240)
+        print(f"Distance at centre: {dist:.3f} m")
+finally:
+    pipeline.stop()
+```
+
+### Streaming depth and color together
+
+```python
+import pyrealsense2 as rs
+import numpy as np
+import cv2
+
+pipeline = rs.pipeline()
+config = rs.config()
+config.enable_stream(rs.stream.depth, 640, 480, rs.format.z16, 30)
+config.enable_stream(rs.stream.color, 640, 480, rs.format.bgr8, 30)
+
+pipeline.start(config)
+
+try:
+    while True:
+        frames = pipeline.wait_for_frames()
+        depth_frame = frames.get_depth_frame()
+        color_frame = frames.get_color_frame()
+        if not depth_frame or not color_frame:
+            continue
+
+        # Convert to numpy arrays — zero-copy via the buffer protocol
+        depth_image = np.asanyarray(depth_frame.get_data())
+        color_image = np.asanyarray(color_frame.get_data())
+
+        # Colorise the depth image for display
+        depth_colormap = cv2.applyColorMap(
+            cv2.convertScaleAbs(depth_image, alpha=0.03),
+            cv2.COLORMAP_JET,
+        )
+
+        cv2.imshow("RealSense", np.hstack((color_image, depth_colormap)))
+        if cv2.waitKey(1) & 0xFF == ord("q"):
+            break
+finally:
+    pipeline.stop()
+```
+
+## Working with NumPy
+
+RealSense frames support the Python buffer protocol. `np.asanyarray()` creates a NumPy array that shares memory with the frame — there is no data copy.
+
+```python
+import numpy as np
+import pyrealsense2 as rs
+
+pipeline = rs.pipeline()
+pipeline.start()
+
+frames = pipeline.wait_for_frames()
+
+# Depth frame → 2-D uint16 array (values in depth units, typically 0.001 m)
+depth_frame = frames.get_depth_frame()
+depth_array = np.asanyarray(depth_frame.get_data())   # shape: (H, W), dtype: uint16
+
+# Color frame → 3-D uint8 array in BGR order
+color_frame = frames.get_color_frame()
+color_array = np.asanyarray(color_frame.get_data())   # shape: (H, W, 3), dtype: uint8
+
+pipeline.stop()
+```
+
+### Converting a modified NumPy array back to a frame
+
+Use `rs.software_device` when you need to feed a processed NumPy array back through the SDK pipeline (for example, to run point-cloud calculations on a flipped depth image):
+
+```python
+import numpy as np
+import pyrealsense2 as rs
+
+W, H = 640, 480
+
+# --- Build a software device that accepts depth frames ---
+queue = rs.frame_queue(100)
+dev = rs.software_device()
+sensor = dev.add_sensor("Depth")
+
+vs = rs.video_stream()
+vs.type, vs.fmt = rs.stream.depth, rs.format.z16
+vs.width, vs.height = W, H
+stream = sensor.add_video_stream(vs)
+
+sensor.open(stream)
+sensor.start(queue)
+
+# --- Inject a numpy array as a depth frame ---
+# np_depth is a (480, 640) uint16 array you have already modified
+frame_desc = rs.software_video_frame()
+frame_desc.pixels = np_depth.data
+frame_desc.bpp = 2                                   # bytes per pixel for z16
+frame_desc.stride = W * 2
+frame_desc.profile = stream.as_video_stream_profile()
+sensor.on_video_frame(frame_desc)
+
+converted = queue.wait_for_frame().as_depth_frame()
+
+# Use with point cloud
+pc = rs.pointcloud()
+pc.calculate(converted)
+```
+
+### Aligning depth to color
+
+```python
+import pyrealsense2 as rs
+import numpy as np
+
+pipeline = rs.pipeline()
+config = rs.config()
+config.enable_stream(rs.stream.depth, 640, 480, rs.format.z16, 30)
+config.enable_stream(rs.stream.color, 640, 480, rs.format.bgr8, 30)
+
+profile = pipeline.start(config)
+
+# Read the depth scale so we can convert raw values to metres
+depth_scale = profile.get_device().first_depth_sensor().get_depth_scale()
+
+align = rs.align(rs.stream.color)
+
+try:
+    while True:
+        frames = pipeline.wait_for_frames()
+        aligned = align.process(frames)
+
+        depth_frame = aligned.get_depth_frame()
+        color_frame = aligned.get_color_frame()
+        if not depth_frame or not color_frame:
+            continue
+
+        depth_image = np.asanyarray(depth_frame.get_data())
+        color_image = np.asanyarray(color_frame.get_data())
+        # depth_image and color_image now have the same spatial extent
+finally:
+    pipeline.stop()
+```
+
+## More examples
+
+The [`wrappers/python/examples/`](https://github.com/realsenseai/librealsense/tree/master/wrappers/python/examples) directory in the repository contains ready-to-run scripts:
+
+| Script | Description |
+|---|---|
+| `python-tutorial-1-depth.py` | Text-based depth visualisation in the terminal |
+| `opencv_viewer_example.py` | Side-by-side color and depth display with OpenCV |
+| `align-depth2color.py` | Depth-to-color alignment with background removal |
+| `numpy_to_frame.py` | Round-trip: frame → NumPy → modified frame via software device |
+| `export_ply_example.py` | Export a point cloud as a PLY file |
+| `read_bag_example.py` | Playback from a `.bag` recording file |
+| `embedded_filters.py` | Apply post-processing filters (decimation, spatial, temporal) |
+| `opencv_pointcloud_viewer.py` | Interactive point-cloud viewer using OpenCV |

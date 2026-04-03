@@ -1,0 +1,190 @@
+---
+title: "Depth quality"
+description: "Understand what affects depth quality on D400-series cameras and how to improve it with sensor settings and post-processing filters."
+---
+
+D400-series cameras generate depth from a pair of stereo infrared imagers plus an active texture projector. Understanding what affects each stage of that pipeline is the first step toward tuning your application for the best results.
+
+---
+
+## What affects depth quality
+
+<AccordionGroup>
+  <Accordion title="Texture and the active projector">
+    The stereo matching algorithm works by finding the same physical point in the left and right IR images. Surfaces that look identical in both images (uniform color, no texture) produce unreliable matches. The on-board texture projector emits a structured pattern outside the visible spectrum to add artificial texture to featureless surfaces. Keeping the projector enabled (the default) dramatically improves depth coverage on textureless objects.
+
+    On reflective or transparent surfaces the projector has limited effect because the pattern is absorbed or scattered rather than reflected back to the imagers.
+  </Accordion>
+  <Accordion title="Exposure and gain">
+    The IR imagers use auto-exposure by default. Over-exposed pixels saturate and look identical in both images — the matcher cannot find a unique correspondence. Under-exposed images are noisy and produce high-variance depth. Manual exposure is often better for controlled environments:
+
+    ```cpp
+    rs2::sensor depth_sensor = /* ... */;
+    depth_sensor.set_option(RS2_OPTION_ENABLE_AUTO_EXPOSURE, 0);
+    depth_sensor.set_option(RS2_OPTION_EXPOSURE, 8500);  // microseconds
+    depth_sensor.set_option(RS2_OPTION_GAIN, 16);
+    ```
+  </Accordion>
+  <Accordion title="Emitter power">
+    The projector intensity is controlled by `RS2_OPTION_LASER_POWER`. A higher value improves depth coverage at long range and on dark surfaces, but can overexpose specular materials at close range.
+
+    ```cpp
+    depth_sensor.set_option(RS2_OPTION_LASER_POWER, 150); // 0–360 mW, default varies
+    ```
+
+    `RS2_OPTION_EMITTER_ENABLED` turns the projector on (1) or off (0) entirely.
+  </Accordion>
+  <Accordion title="Range limits">
+    D400 cameras have a minimum depth distance below which the stereo geometry cannot resolve disparity (typically 0.1–0.3 m depending on the model). Objects closer than `min_distance` return zero depth. The useful range also depends on the baseline: wider-baseline cameras (D435, D455) have better far-range accuracy but a larger minimum distance compared to narrow-baseline cameras (D415).
+  </Accordion>
+  <Accordion title="Surface reflectivity and lighting">
+    - **High-gloss or mirror-like surfaces** reflect the IR projector specularly — the reflected beam does not return to the imagers, producing holes.
+    - **Black or very dark materials** absorb the IR pattern and return a weak signal, leading to noisy or missing depth.
+    - **Strong ambient IR** (direct sunlight, halogen lamps) can overwhelm the projector pattern. Use the camera indoors or in shaded environments when possible.
+    - **Transparent materials** (glass, clear plastic) are invisible to IR and produce depth of the surface behind them.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Depth Quality Tool
+
+The SDK ships a dedicated `rs-depth-quality` tool that measures and visualizes depth accuracy metrics in real time. Run it from a terminal after building the SDK:
+
+```bash
+./rs-depth-quality
+```
+
+Point the camera at a flat, diffuse surface (a white wall or foam board works well) at a known distance. The tool reports:
+
+- **Fill rate** — percentage of pixels with valid depth
+- **Spatial noise (RMS)** — root-mean-square deviation of depth values across the target plane
+- **Z-accuracy** — measured distance versus ground-truth distance (requires a reference measurement)
+- **Plane fit residual** — how well the depth map fits an ideal plane
+
+<Tip>
+Use the Depth Quality Tool to compare the effect of different post-processing filter combinations before committing to a configuration in your application.
+</Tip>
+
+---
+
+## Post-processing filters
+
+The SDK provides several post-processing filters that can be chained to improve the output depth frame. The recommended pipeline for D400 stereo-based cameras is:
+
+```
+Depth Frame
+  → Decimation Filter
+  → Depth→Disparity Transform  (convert to disparity domain)
+  → Spatial Filter
+  → Temporal Filter
+  → Disparity→Depth Transform  (convert back)
+  → Hole Filling Filter
+  → Filtered Depth
+```
+
+<Note>
+Working in the disparity domain for the spatial and temporal filters produces better edge preservation because depth noise is more uniform in disparity space.
+</Note>
+
+### C++ filter chain example
+
+```cpp
+#include <librealsense2/rs.hpp>
+
+rs2::pipeline pipe;
+pipe.start();
+
+// Declare filters
+rs2::decimation_filter  dec_filter;
+rs2::disparity_transform depth_to_disparity(true);   // depth → disparity
+rs2::spatial_filter     spat_filter;
+rs2::temporal_filter    temp_filter;
+rs2::disparity_transform disparity_to_depth(false);  // disparity → depth
+rs2::hole_filling_filter hole_filter;
+
+// Configure filter parameters
+dec_filter.set_option(RS2_OPTION_FILTER_MAGNITUDE, 2);       // 2×2 decimation
+spat_filter.set_option(RS2_OPTION_FILTER_SMOOTH_ALPHA, 0.5f);
+spat_filter.set_option(RS2_OPTION_FILTER_SMOOTH_DELTA, 20);
+temp_filter.set_option(RS2_OPTION_FILTER_SMOOTH_ALPHA, 0.4f);
+temp_filter.set_option(RS2_OPTION_FILTER_SMOOTH_DELTA, 20);
+
+while (true)
+{
+    rs2::frameset data = pipe.wait_for_frames();
+    rs2::frame depth = data.get_depth_frame();
+
+    // Apply the filter chain
+    depth = dec_filter.process(depth);
+    depth = depth_to_disparity.process(depth);
+    depth = spat_filter.process(depth);
+    depth = temp_filter.process(depth);
+    depth = disparity_to_depth.process(depth);
+    depth = hole_filter.process(depth);
+
+    // 'depth' now holds the filtered result
+}
+```
+
+### Filter reference
+
+<Tabs>
+  <Tab title="Decimation">
+    Reduces scene complexity by downscaling the depth image. Uses median depth for 2×2 and 3×3 kernels; mean depth for 4×8. Recalculates intrinsics after downscaling. Also fills some holes because it uses only valid pixels.
+
+    | Option | Range | Default | Effect |
+    |---|---|---|---|
+    | `RS2_OPTION_FILTER_MAGNITUDE` | 2–8 | 2 | Downscale factor |
+  </Tab>
+  <Tab title="Spatial">
+    1D edge-preserving filter using domain transform. Runs multiple horizontal and vertical passes. Linear-time regardless of parameter values.
+
+    | Option | Range | Default | Effect |
+    |---|---|---|---|
+    | `RS2_OPTION_FILTER_MAGNITUDE` | 1–5 | 2 | Number of passes |
+    | `RS2_OPTION_FILTER_SMOOTH_ALPHA` | 0.25–1.0 | 0.5 | EMA weight (1 = no filter) |
+    | `RS2_OPTION_FILTER_SMOOTH_DELTA` | 1–50 | 20 | Edge preservation threshold |
+    | `RS2_OPTION_HOLES_FILL` | 0–5 | 0 | In-place hole fill radius |
+  </Tab>
+  <Tab title="Temporal">
+    Improves depth persistence across frames using an exponential moving average. Uses a configurable persistency mask to decide whether to use stored history for missing pixels. Best suited for static scenes — introduces blur on moving objects.
+
+    | Option | Range | Default | Effect |
+    |---|---|---|---|
+    | `RS2_OPTION_FILTER_SMOOTH_ALPHA` | 0–1 | 0.4 | EMA weight |
+    | `RS2_OPTION_FILTER_SMOOTH_DELTA` | 1–100 | 20 | Surface preservation threshold |
+    | `RS2_OPTION_HOLES_FILL` | 0–8 | 3 (valid in 2/last 4) | Hole fill persistency rule |
+  </Tab>
+  <Tab title="Hole filling">
+    Fills invalid pixels using a single immediate neighbor. Three modes:
+
+    - **fill_from_left** (0) — use the left neighbor
+    - **farest_from_around** (1, default) — use the farthest neighboring pixel
+    - **nearest_from_around** (2) — use the nearest neighboring pixel
+
+    ```cpp
+    rs2::hole_filling_filter hole_filter;
+    hole_filter.set_option(RS2_OPTION_HOLES_FILL, 1); // farest_from_around
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+## Practical tips
+
+<CardGroup cols={2}>
+  <Card title="Use the disparity transform" icon="arrows-left-right">
+    Always sandwich spatial and temporal filters between a `depth_to_disparity` and `disparity_to_depth` transform on D400 devices. Filtering in disparity space produces significantly better results than filtering in the depth domain.
+  </Card>
+  <Card title="Keep the temporal filter for static scenes" icon="clock">
+    The temporal filter trades latency for reduced noise. For dynamic scenes or fast-moving objects, reduce `smooth_alpha` toward 1.0 or disable the filter entirely to avoid ghosting artifacts.
+  </Card>
+  <Card title="Start with decimation factor 2" icon="magnifying-glass-minus">
+    A factor-2 decimation halves resolution in each dimension (quarter of the pixels), which doubles effective fill rate and halves noise with minimal visual loss. Increase only if processing speed is critical.
+  </Card>
+  <Card title="Establish one filter pipe per camera" icon="camera">
+    The temporal filter relies on frame history. If you multiplex multiple camera sources through a single filter instance, the history is invalidated every time the source changes. Create a dedicated filter chain for each pipeline.
+  </Card>
+</CardGroup>

@@ -1,0 +1,226 @@
+---
+title: "Install on NVIDIA Jetson"
+description: "Install librealsense on NVIDIA Jetson devices using Debian packages or build from source with kernel patching."
+---
+
+<Note>
+  Jetson devices run a customized Ubuntu-based distribution (L4T) with a modified kernel. The installation process differs from standard Ubuntu. Read through this guide before starting.
+</Note>
+
+## Supported hardware
+
+- NVIDIA Jetson Nano
+- NVIDIA Jetson TX2
+- NVIDIA Jetson AGX Xavier
+- NVIDIA Jetson AGX Orin
+- NVIDIA Jetson AGX Thor (JetPack 7.0, beta)
+
+Other Jetson devices may work but have not been verified.
+
+## JetPack and L4T requirements
+
+| Install method | Minimum JetPack | L4T version | Kernel |
+|----------------|-----------------|-------------|--------|
+| Debian packages | 5.0.2 | 35.1 | 5.10/5.15 |
+| RSUSB backend (source) | Any | — | — |
+| Native backend (source) | 5.0.2 (Xavier), 6.0 (Orin), 7.0 (Thor) | 35.1 / 36.x / 37.x | 5.10/5.15/6.8 |
+
+<Note>
+  Install JetPack using the **NVIDIA SDK Manager** tool, which flashes the board with both L4T (Linux for Tegra) and NVIDIA software packages (CUDA, TensorFlow, etc.). See the [official Jetson getting started guide](https://developer.nvidia.com/embedded/learn/getting-started-jetson).
+</Note>
+
+<Tip>
+  For Jetson Nano, enable the Barrel Jack connector for extra power to avoid stability issues under USB load. See [jetsonhacks.com](https://www.jetsonhacks.com/2019/04/10/jetson-nano-use-more-power/) for instructions.
+</Tip>
+
+---
+
+## Choosing a backend
+
+Librealsense supports two communication backends on Linux/Jetson:
+
+<CardGroup cols={2}>
+  <Card title="Native backend (V4L2)" icon="microchip">
+    Uses Linux kernel UVC, USB, and HID drivers. Recommended for production. Requires kernel patching to enable depth streaming formats and per-frame metadata.
+  </Card>
+  <Card title="RSUSB backend" icon="usb">
+    User-space UVC/HID stack compiled into the SDK. No kernel patching required. Easier to set up but has functional limitations (e.g., multi-camera setups may be limited).
+  </Card>
+</CardGroup>
+
+The two backends are mutually exclusive — the choice is made at CMake configuration time.
+
+---
+
+<Tabs>
+  <Tab title="Debian packages">
+
+Precompiled Debian packages are available for Jetson devices running JetPack 5.0.2 or later (L4T 35.1, CUDA 11.4+).
+
+<Warning>
+  Lower JetPack versions may not work due to incompatible CUDA version requirements.
+</Warning>
+
+<Steps>
+  <Step title="Register the repository key and add the APT source">
+    Follow the [Linux APT setup steps](/installation/linux) to register the public key and add the repository:
+
+    ```bash
+    sudo mkdir -p /etc/apt/keyrings
+
+    curl -sSf https://librealsense.realsenseai.com/Debian/librealsenseai.asc | \
+      gpg --dearmor | sudo tee /etc/apt/keyrings/librealsenseai.gpg > /dev/null
+
+    sudo apt-get install apt-transport-https
+
+    echo "deb [signed-by=/etc/apt/keyrings/librealsenseai.gpg] https://librealsense.realsenseai.com/Debian/apt-repo $(lsb_release -cs) main" | \
+      sudo tee /etc/apt/sources.list.d/librealsense.list
+
+    sudo apt-get update
+    ```
+  </Step>
+
+  <Step title="Install the SDK">
+    ```bash
+    sudo apt-get install librealsense2-utils
+    sudo apt-get install librealsense2-dev
+    ```
+
+    With `librealsense2-dev` installed, you can compile applications using:
+
+    ```bash
+    g++ -std=c++11 filename.cpp -lrealsense2
+    ```
+  </Step>
+
+  <Step title="Verify the installation">
+    Reconnect your RealSense device and run:
+
+    ```bash
+    realsense-viewer
+    ```
+
+    You can also double-press `Tab` after typing `rs-` to see the full list of available SDK tools.
+
+    <Note>
+      You may also need to run the kernel patch script for the camera to work on your specific Jetson platform. See the **Native backend** tab for details.
+    </Note>
+  </Step>
+</Steps>
+
+  </Tab>
+  <Tab title="RSUSB backend (source)">
+
+The RSUSB method avoids kernel patching and works on any Jetson with a basic USB driver and GCC compiler. It is suitable for prototyping and demos.
+
+<Steps>
+  <Step title="Clone the repository">
+    ```bash
+    git clone https://github.com/realsenseai/librealsense.git
+    cd librealsense
+    ```
+  </Step>
+
+  <Step title="Run the RSUSB installation script">
+    ```bash
+    ./scripts/libuvc_installation.sh
+    ```
+
+    If you have CUDA installed, add the CUDA flag for optimal performance:
+
+    ```bash
+    # Add -DBUILD_WITH_CUDA=true to the cmake invocation inside libuvc_installation.sh,
+    # or configure manually as shown below
+    mkdir build && cd build
+    cmake .. -DFORCE_RSUSB_BACKEND=ON -DBUILD_WITH_CUDA=true -DBUILD_EXAMPLES=true -DCMAKE_BUILD_TYPE=Release
+    make -j$(($(nproc)-1)) && sudo make install
+    ```
+  </Step>
+</Steps>
+
+  </Tab>
+  <Tab title="Native backend (source)">
+
+The native backend uses the V4L2 kernel drivers and requires patching the Jetson kernel modules. This method is recommended for production deployments.
+
+Verified with:
+- **Jetson AGX Thor** — JetPack 7.0 (beta)
+- **Jetson AGX Orin** — JetPack 6.0, 6.1, 6.2
+- **Jetson AGX Xavier** — JetPack 5.0.2 (L4T 35.1.0)
+
+<Note>
+  For Jetson Nano setup with ROS 2, see [this community guide](https://medium.com/@kabilankb2003/nvidia-jetson-nano-with-intel-realsense-depth-camera-using-ros2-humble-c5926566a4d8).
+</Note>
+
+<Steps>
+  <Step title="Check prerequisites">
+    Before starting, verify:
+
+    - Board type and JetPack version compatibility
+    - Active internet connection
+    - At least **2.5 GB** of free disk space (required for kernel source downloads)
+
+    ```bash
+    df -h
+    ```
+
+    - Set the Jetson to maximum power mode (desktop taskbar → upper right corner)
+    - Disconnect any other attached USB/UVC cameras
+  </Step>
+
+  <Step title="Clone the repository">
+    ```bash
+    git clone https://github.com/realsenseai/librealsense.git
+    cd librealsense
+    ```
+  </Step>
+
+  <Step title="Install SDK dependencies and set up udev rules">
+    ```bash
+    sudo apt-get install git libssl-dev libusb-1.0-0-dev libudev-dev pkg-config libgtk-3-dev -y
+    ./scripts/setup_udev_rules.sh
+    ```
+  </Step>
+
+  <Step title="Patch the Jetson kernel modules">
+    From the librealsense root directory, run the L4T patch script:
+
+    ```bash
+    ./scripts/patch-realsense-ubuntu-L4T.sh
+    ```
+
+    The script runs for approximately 30 minutes depending on internet speed and performs the following:
+
+    1. Fetches the kernel source trees required to build kernel modules
+    2. Applies librealsense-specific kernel patches
+    3. Builds the modified kernel modules
+    4. Attempts to insert the patched modules into the running kernel
+  </Step>
+
+  <Step title="Build and install the SDK">
+    ```bash
+    mkdir build && cd build
+    cmake .. \
+      -DBUILD_EXAMPLES=true \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DFORCE_RSUSB_BACKEND=false \
+      -DBUILD_WITH_CUDA=true
+    make -j$(($(nproc)-1)) && sudo make install
+    ```
+
+    <Note>
+      The `-DBUILD_WITH_CUDA=true` flag assumes CUDA modules are installed on the board. If CUDA is not present, reconnect the Jetson to a host PC and use NVIDIA SDK Manager to install the missing components, then rebuild.
+    </Note>
+  </Step>
+
+  <Step title="Verify the installation">
+    Connect your RealSense device and launch the viewer:
+
+    ```bash
+    realsense-viewer
+    ```
+  </Step>
+</Steps>
+
+  </Tab>
+</Tabs>

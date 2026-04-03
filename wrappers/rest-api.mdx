@@ -1,0 +1,238 @@
+---
+title: "REST API wrapper"
+description: "Access RealSense cameras over a network using the FastAPI-based REST API server."
+---
+
+The REST API wrapper is a FastAPI-based service that exposes the librealsense SDK over HTTP, WebRTC, and Socket.IO. It is located in [`wrappers/rest-api/`](https://github.com/realsenseai/librealsense/tree/master/wrappers/rest-api).
+
+Use it when you need to:
+
+- Access a camera attached to a remote host (Raspberry Pi, edge device, server) from a browser or client machine.
+- Integrate RealSense streams into a web application without writing native code.
+- Control camera configuration from any language that can make HTTP requests.
+
+## Communication channels
+
+The server provides three complementary channels:
+
+| Channel | Protocol | Use case |
+|---|---|---|
+| REST endpoints | HTTP/JSON | Device discovery, configuration, stream control |
+| WebRTC | WebRTC | Low-latency live video (RGB, depth) in the browser |
+| Socket.IO | WebSocket | Real-time frame metadata, point cloud data, motion data |
+
+## Installation
+
+<Steps>
+  <Step title="Create a virtual environment">
+    ```bash
+    python3 -m venv venv
+    source venv/bin/activate
+    ```
+  </Step>
+  <Step title="Install dependencies">
+    ```bash
+    pip3 install -r requirements.txt
+    ```
+
+    The server requires the following packages (pinned versions from `requirements.txt`):
+
+    ```
+    fastapi==0.120.1
+    uvicorn==0.34.0
+    pydantic==2.10.6
+    pyrealsense2==2.56.4.9191
+    aiortc==1.11.0
+    opencv-python==4.11.0.86
+    numpy==2.2.4
+    python-socketio==5.13.0
+    ```
+  </Step>
+  <Step title="Start the server">
+    ```bash
+    bash start_server.sh
+    ```
+
+    This runs:
+
+    ```bash
+    uvicorn main:combined_app --host 0.0.0.0 --port 8000
+    ```
+
+    The server listens on all interfaces at port `8000`.
+  </Step>
+</Steps>
+
+## Exploring the API
+
+Once the server is running, open the interactive Swagger UI at:
+
+```
+http://<host>:8000/docs
+```
+
+All endpoints and their request/response schemas are documented there and support live testing from the browser.
+
+## API endpoints
+
+All REST endpoints are prefixed with `/api`. The full base URL for the examples below is `http://localhost:8000/api`.
+
+### Devices
+
+<CodeGroup>
+
+```bash list devices
+curl http://localhost:8000/api/devices
+```
+
+```bash get device by ID
+curl http://localhost:8000/api/devices/<device_id>
+```
+
+```bash hardware reset
+curl -X POST http://localhost:8000/api/devices/<device_id>/hw_reset
+```
+
+</CodeGroup>
+
+**`GET /api/devices`** — Returns a list of all connected RealSense devices with name, serial number, and firmware version.
+
+**`GET /api/devices/{device_id}`** — Returns detailed information for a single device.
+
+**`POST /api/devices/{device_id}/hw_reset`** — Performs a hardware reset on the device.
+
+### Sensors
+
+<CodeGroup>
+
+```bash list sensors
+curl http://localhost:8000/api/devices/<device_id>/sensors
+```
+
+```bash get sensor details
+curl http://localhost:8000/api/devices/<device_id>/sensors/<sensor_id>
+```
+
+</CodeGroup>
+
+**`GET /api/devices/{device_id}/sensors`** — Lists all sensors on the device (e.g., depth module, RGB camera, motion module) with their supported stream profiles.
+
+**`GET /api/devices/{device_id}/sensors/{sensor_id}`** — Returns detailed information and available stream profiles for a specific sensor.
+
+### Sensor options
+
+<CodeGroup>
+
+```bash list options
+curl http://localhost:8000/api/devices/<device_id>/sensors/<sensor_id>/options
+```
+
+```bash get a single option
+curl http://localhost:8000/api/devices/<device_id>/sensors/<sensor_id>/options/<option_name>
+```
+
+</CodeGroup>
+
+**`GET /api/devices/{device_id}/sensors/{sensor_id}/options`** — Returns all configurable options (exposure, gain, emitter power, etc.) with their current values and valid ranges.
+
+### Streams
+
+<CodeGroup>
+
+```bash start a stream
+curl -X POST http://localhost:8000/api/devices/<device_id>/stream/start \
+  -H "Content-Type: application/json" \
+  -d '{
+    "configs": [
+      {"stream": "depth", "width": 640, "height": 480, "fps": 30, "format": "z16"},
+      {"stream": "color", "width": 640, "height": 480, "fps": 30, "format": "bgr8"}
+    ],
+    "align_to": "color"
+  }'
+```
+
+```bash stop a stream
+curl -X POST http://localhost:8000/api/devices/<device_id>/stream/stop
+```
+
+```bash check stream status
+curl http://localhost:8000/api/devices/<device_id>/stream/status
+```
+
+</CodeGroup>
+
+**`POST /api/devices/{device_id}/stream/start`** — Starts streaming with the specified configuration. Pass `align_to` to align depth frames to another stream (e.g., `"color"`).
+
+**`POST /api/devices/{device_id}/stream/stop`** — Stops an active stream.
+
+**`GET /api/devices/{device_id}/stream/status`** — Returns whether streaming is currently active.
+
+### WebRTC
+
+**`POST /api/webrtc/offer`** — Initiates a WebRTC session. Send an SDP offer; the server returns an SDP answer and handles ICE candidate exchange through subsequent REST calls. Once established, the browser receives live RGB and depth video without polling.
+
+## Receiving point cloud data via Socket.IO
+
+Connect to the Socket.IO endpoint at `ws://localhost:8000/socket` to receive real-time events.
+
+Point cloud data is delivered as a Base64-encoded binary payload. Decode it client-side:
+
+```javascript
+import { io } from "socket.io-client";
+
+const socket = io("http://localhost:8000", { path: "/socket" });
+
+socket.on("point_cloud", (data) => {
+  // 1. Decode Base64 to a Uint8Array
+  const binaryString = atob(data);
+  const bytes = new Uint8Array(binaryString.length);
+  for (let i = 0; i < binaryString.length; i++) {
+    bytes[i] = binaryString.charCodeAt(i);
+  }
+
+  // 2. Interpret as Float32 XYZ vertices (4 bytes each)
+  //    The server encodes the NumPy array as float32
+  const vertices = new Float32Array(bytes.buffer);
+
+  // vertices is now [x0, y0, z0, x1, y1, z1, ...]
+  console.log(`Received ${vertices.length / 3} points`);
+});
+
+socket.on("frame_metadata", (metadata) => {
+  console.log("Frame timestamp:", metadata.timestamp);
+});
+```
+
+<Note>
+  The point cloud payload uses `float32` encoding. Each group of three consecutive values is one XYZ vertex in metres.
+</Note>
+
+## Running tests
+
+Add the test dependencies to `requirements.txt`:
+
+```
+pytest==8.3.5
+pytest-asyncio==0.26.0
+httpx==0.28.1
+typeguard==4.4.4
+jinja2==3.1.6
+pyyaml==6.0.2
+lark==1.2.2
+```
+
+Then run from the `tests/` directory:
+
+```bash
+cd tests
+pytest test_api_service.py
+```
+
+## Limitations
+
+Not all librealsense features are exposed through the REST API. The following are not yet supported:
+
+- Texture mapping
+- Post-processing filters (decimation, spatial, temporal, hole-filling)
+
+For full SDK access from a script running on the same host, use the [Python wrapper](/wrappers/python) instead.

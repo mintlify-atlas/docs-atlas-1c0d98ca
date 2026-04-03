@@ -1,0 +1,363 @@
+---
+title: "Post-processing filters"
+description: "Built-in depth post-processing filters: decimation, spatial, temporal, and hole-filling — parameters, chaining, and C++ and Python examples."
+---
+
+librealsense2 includes a suite of post-processing filters that improve depth data quality and reduce noise. All filters are implemented as `rs2::filter` subclasses (which in turn extend `rs2::processing_block`), making them composable: the output frame of one filter becomes the input to the next.
+
+<Note>
+Filters always generate a **new frame** from the output. The original frame is never modified. This makes filter outputs safe to pass to multiple consumers from different threads simultaneously.
+</Note>
+
+## Recommended filter pipeline
+
+For D400 stereo-based cameras, the recommended order is:
+
+```
+Depth frame
+  → Decimation filter
+  → Depth-to-Disparity transform   (stereo cameras only)
+  → Spatial filter
+  → Temporal filter
+  → Disparity-to-Depth transform   (stereo cameras only)
+  → Hole-filling filter
+  → Filtered depth frame
+```
+
+Each filter can be individually enabled or disabled at runtime. You are not required to use all of them — start with decimation and spatial filtering, then add temporal filtering for static scenes.
+
+---
+
+## rs2::decimation_filter
+
+Reduces the depth scene's spatial complexity by downsampling. This improves downstream processing performance while the median-based approach helps preserve the most informative depth values.
+
+**How it works**: the filter applies a kernel of size N×N across the image. For kernel sizes 2 and 3, the median depth is selected. For sizes 4–8, the mean is used for performance. The output image is scaled down proportionally in both dimensions, and intrinsic parameters are recalculated automatically. Invalid (zero) pixels are excluded from the aggregate.
+
+<AccordionGroup>
+  <Accordion title="Controls">
+    | Control | Option | Range | Default | Description |
+    |---|---|---|---|---|
+    | Filter Magnitude | `RS2_OPTION_FILTER_MAGNITUDE` | Discrete: 2–8 | 2 | Linear downscale factor. A value of 2 halves each dimension. |
+  </Accordion>
+</AccordionGroup>
+
+```cpp
+rs2::decimation_filter dec_filter;
+
+// Set scale factor to 3 (output will be ~1/3 the original resolution)
+dec_filter.set_option(RS2_OPTION_FILTER_MAGNITUDE, 3);
+
+// Apply to a depth frame
+rs2::frame filtered = dec_filter.process(depth_frame);
+```
+
+<Tip>
+Use decimation as the first filter in a chain. It reduces the data volume that all subsequent filters must process, substantially improving overall throughput.
+</Tip>
+
+---
+
+## rs2::spatial_filter
+
+Edge-preserving spatial smoothing based on a high-order domain transform (1D approach by Gastal and Oliveira). The filter runs a series of horizontal and vertical 1D passes to smooth the depth surface while preserving discontinuities (edges).
+
+**Key characteristics**:
+- Linear-time compute — not affected by the choice of parameters.
+- Operates in a series of 1D passes, making it efficient even at high parameter settings.
+- Includes an optional in-place hole-filling mode applied horizontally.
+
+<AccordionGroup>
+  <Accordion title="Controls">
+    | Control | Option | Range | Default | Description |
+    |---|---|---|---|---|
+    | Filter Magnitude | `RS2_OPTION_FILTER_MAGNITUDE` | 1–5 | 2 | Number of filter iterations (horizontal + vertical passes). |
+    | Smooth Alpha | `RS2_OPTION_FILTER_SMOOTH_ALPHA` | 0.25–1.0 | 0.5 | Exponential moving average weight. Alpha=1 means no filtering; Alpha=0 means infinite smoothing. |
+    | Smooth Delta | `RS2_OPTION_FILTER_SMOOTH_DELTA` | Discrete 1–50 | 20 | Depth gradient threshold for edge preservation. Gradients below this value are smoothed; gradients above are preserved as edges. |
+    | Hole Filling | `RS2_OPTION_HOLES_FILL` | 0–5 | 0 (none) | In-place horizontal hole filling: mapped to pixel radii of none, 2, 4, 8, 16, unlimited. |
+  </Accordion>
+</AccordionGroup>
+
+```cpp
+rs2::spatial_filter spat_filter;
+
+spat_filter.set_option(RS2_OPTION_FILTER_MAGNITUDE, 2);
+spat_filter.set_option(RS2_OPTION_FILTER_SMOOTH_ALPHA, 0.5f);
+spat_filter.set_option(RS2_OPTION_FILTER_SMOOTH_DELTA, 20);
+spat_filter.set_option(RS2_OPTION_HOLES_FILL, 0); // no hole filling
+
+rs2::frame filtered = spat_filter.process(depth_frame);
+```
+
+Or using the parameterized constructor (smooth_alpha, smooth_delta, magnitude, hole_fill):
+
+```cpp
+rs2::spatial_filter spat_filter(0.55f, 20.0f, 2.0f, 0.0f);
+```
+
+---
+
+## rs2::temporal_filter
+
+Improves depth data persistence by combining per-pixel values across multiple frames using an exponential moving average. A persistency mode determines whether a pixel that becomes invalid in the current frame should be filled from historical data.
+
+**Best for**: static scenes. In dynamic scenes, the filter may introduce blurring/smearing artifacts because it relies on frame history.
+
+**Persistency modes**: define the condition under which a missing pixel value is replaced by the most recent valid stored value.
+
+<AccordionGroup>
+  <Accordion title="Controls">
+    | Control | Option | Range | Default | Description |
+    |---|---|---|---|---|
+    | Smooth Alpha | `RS2_OPTION_FILTER_SMOOTH_ALPHA` | 0.0–1.0 | 0.4 | EMA weight. Alpha=1 means no temporal smoothing; Alpha=0 means full persistence of history. |
+    | Smooth Delta | `RS2_OPTION_FILTER_SMOOTH_DELTA` | Discrete 1–100 | 20 | Depth gradient threshold for surface preservation. |
+    | Persistency index | `RS2_OPTION_HOLES_FILL` | 0–8 | 3 | See persistency mode table below. |
+  </Accordion>
+  <Accordion title="Persistency modes">
+    | Value | Name | Condition for filling |
+    |---|---|---|
+    | 0 | Disabled | No hole filling |
+    | 1 | Valid in 8/8 | Pixel was valid in all 8 of the last 8 frames |
+    | 2 | Valid in 2/last 3 | Pixel was valid in 2 of the last 3 frames |
+    | 3 | Valid in 2/last 4 | Pixel was valid in 2 of the last 4 frames (default) |
+    | 4 | Valid in 2/8 | Pixel was valid in 2 of the last 8 frames |
+    | 5 | Valid in 1/last 2 | Pixel was valid in 1 of the last 2 frames |
+    | 6 | Valid in 1/last 5 | Pixel was valid in 1 of the last 5 frames |
+    | 7 | Valid in 1/last 8 | Pixel was valid in 1 of the last 8 frames |
+    | 8 | Persist indefinitely | Always fill from history (most aggressive) |
+  </Accordion>
+</AccordionGroup>
+
+```cpp
+rs2::temporal_filter temp_filter;
+
+temp_filter.set_option(RS2_OPTION_FILTER_SMOOTH_ALPHA, 0.4f);
+temp_filter.set_option(RS2_OPTION_FILTER_SMOOTH_DELTA, 20.0f);
+temp_filter.set_option(RS2_OPTION_HOLES_FILL, 3); // Valid in 2/last 4
+
+rs2::frame filtered = temp_filter.process(depth_frame);
+```
+
+Or using the parameterized constructor (smooth_alpha, smooth_delta, persistence_control):
+
+```cpp
+rs2::temporal_filter temp_filter(0.4f, 20.0f, 3);
+```
+
+<Warning>
+The temporal filter maintains per-pixel history internally. If you switch the frame source (different camera or different resolution), the history becomes invalid and the filter must re-initialize, causing a brief period of degraded output. Establish one filter instance per camera source and maintain it throughout the session.
+</Warning>
+
+---
+
+## rs2::hole_filling_filter
+
+Rectifies missing (zero-value) depth pixels by replacing them with values from their immediate neighbors (up, down, left, right). The mode controls which neighbor's value is selected.
+
+<AccordionGroup>
+  <Accordion title="Controls">
+    | Control | Option | Range | Default | Description |
+    |---|---|---|---|---|
+    | Hole Filling | `RS2_OPTION_HOLES_FILL` | 0–2 | 1 | Fill strategy: 0=fill_from_left, 1=farest_from_around, 2=nearest_from_around |
+  </Accordion>
+  <Accordion title="Fill modes">
+    | Value | Name | Description |
+    |---|---|---|
+    | 0 | `fill_from_left` | Use the depth value from the left neighbor pixel. |
+    | 1 | `farest_from_around` | Use the depth value from whichever neighbor is farthest from the sensor. Minimizes artifacts from foreground occlusions. |
+    | 2 | `nearest_from_around` | Use the depth value from whichever neighbor is closest to the sensor. |
+  </Accordion>
+</AccordionGroup>
+
+```cpp
+rs2::hole_filling_filter hole_filter;
+
+// Use farthest neighbor (default, minimizes foreground bleed)
+hole_filter.set_option(RS2_OPTION_HOLES_FILL, 1);
+
+rs2::frame filtered = hole_filter.process(depth_frame);
+```
+
+Or using the parameterized constructor:
+
+```cpp
+rs2::hole_filling_filter hole_filter(1); // farest_from_around
+```
+
+---
+
+## Chaining filters in a processing pipeline
+
+Filters chain by passing the output frame of one as the input to the next. Each `process()` call takes a frame and returns a new filtered frame.
+
+### C++ — complete filter chain
+
+```cpp
+#include <librealsense2/rs.hpp>
+
+int main() {
+    rs2::pipeline pipe;
+    pipe.start();
+
+    // Declare filters
+    rs2::decimation_filter  dec_filter;
+    rs2::disparity_transform depth_to_disparity(true);  // depth → disparity
+    rs2::spatial_filter     spat_filter;
+    rs2::temporal_filter    temp_filter;
+    rs2::disparity_transform disparity_to_depth(false); // disparity → depth
+    rs2::hole_filling_filter hole_filter;
+
+    // Configure filter parameters
+    dec_filter.set_option(RS2_OPTION_FILTER_MAGNITUDE, 3);
+    spat_filter.set_option(RS2_OPTION_FILTER_SMOOTH_ALPHA, 0.55f);
+    spat_filter.set_option(RS2_OPTION_FILTER_SMOOTH_DELTA, 20.0f);
+    temp_filter.set_option(RS2_OPTION_FILTER_SMOOTH_ALPHA, 0.4f);
+    temp_filter.set_option(RS2_OPTION_HOLES_FILL, 3);
+
+    while (true) {
+        rs2::frameset data = pipe.wait_for_frames();
+        rs2::frame depth   = data.get_depth_frame();
+
+        // Build the filter chain — each step passes its output to the next
+        rs2::frame filtered = depth;
+        filtered = dec_filter.process(filtered);
+        filtered = depth_to_disparity.process(filtered);
+        filtered = spat_filter.process(filtered);
+        filtered = temp_filter.process(filtered);
+        filtered = disparity_to_depth.process(filtered);
+        filtered = hole_filter.process(filtered);
+
+        // Use the filtered depth frame
+        auto depth_filtered = filtered.as<rs2::depth_frame>();
+        float dist = depth_filtered.get_distance(
+            depth_filtered.get_width()  / 2,
+            depth_filtered.get_height() / 2);
+
+        std::cout << "Filtered center depth: " << dist << " m\n";
+    }
+
+    pipe.stop();
+    return 0;
+}
+```
+
+### Python — complete filter chain
+
+```python
+import pyrealsense2 as rs
+
+pipe = rs.pipeline()
+pipe.start()
+
+# Declare filters
+dec_filter   = rs.decimation_filter()
+d2d          = rs.disparity_transform(True)   # depth → disparity
+spat_filter  = rs.spatial_filter()
+temp_filter  = rs.temporal_filter()
+d2d_inv      = rs.disparity_transform(False)  # disparity → depth
+hole_filter  = rs.hole_filling_filter()
+
+# Configure parameters
+dec_filter.set_option(rs.option.filter_magnitude, 3)
+spat_filter.set_option(rs.option.filter_smooth_alpha, 0.55)
+spat_filter.set_option(rs.option.filter_smooth_delta, 20)
+temp_filter.set_option(rs.option.filter_smooth_alpha, 0.4)
+temp_filter.set_option(rs.option.holes_fill, 3)
+
+try:
+    while True:
+        frames = pipe.wait_for_frames()
+        depth  = frames.get_depth_frame()
+        if not depth:
+            continue
+
+        # Chain the filters
+        filtered = dec_filter.process(depth)
+        filtered = d2d.process(filtered)
+        filtered = spat_filter.process(filtered)
+        filtered = temp_filter.process(filtered)
+        filtered = d2d_inv.process(filtered)
+        filtered = hole_filter.process(filtered)
+
+        depth_filtered = filtered.as_depth_frame()
+        w = depth_filtered.get_width()
+        h = depth_filtered.get_height()
+        dist = depth_filtered.get_distance(w // 2, h // 2)
+        print(f"Filtered center depth: {dist:.3f} m")
+finally:
+    pipe.stop()
+```
+
+---
+
+## Controlling filters at runtime
+
+All filter parameters can be changed at any point during streaming — you do not need to stop the pipeline:
+
+```cpp
+// Toggle the spatial filter magnitude dynamically
+spat_filter.set_option(RS2_OPTION_FILTER_MAGNITUDE, 4);
+
+// Query the current value
+float current = spat_filter.get_option(RS2_OPTION_FILTER_MAGNITUDE);
+
+// Query the valid range
+rs2::option_range range = spat_filter.get_option_range(RS2_OPTION_FILTER_SMOOTH_ALPHA);
+std::cout << "Alpha range: [" << range.min << ", " << range.max
+          << "] step=" << range.step << " default=" << range.def << "\n";
+```
+
+---
+
+## Using the C API directly
+
+For environments where the C++ wrapper is not available, filters are accessible through the C API:
+
+```c
+// Create queues to receive processed frames
+rs2_frame_queue* decimated_queue = rs2_create_frame_queue(1, NULL);
+rs2_frame_queue* spatial_queue   = rs2_create_frame_queue(1, NULL);
+
+// Create filter processing blocks
+rs2_processing_block* decimation_filter = rs2_create_decimation_filter_block(NULL);
+rs2_processing_block* spatial_filter    = rs2_create_spatial_filter_block(NULL);
+
+// Wire the output of each filter to its dedicated queue
+rs2_start_processing_queue(decimation_filter, decimated_queue, NULL);
+rs2_start_processing_queue(spatial_filter,    spatial_queue,   NULL);
+
+// Configure filter options
+rs2_set_option((rs2_options*)decimation_filter,
+               RS2_OPTION_FILTER_MAGNITUDE, 3, NULL);
+rs2_set_option((rs2_options*)spatial_filter,
+               RS2_OPTION_FILTER_SMOOTH_ALPHA, 0.5f, NULL);
+
+// Apply filters to a depth frame
+rs2_frame* depth_frame = /* ... obtained from device callback ... */;
+
+rs2_process_frame(decimation_filter, depth_frame, NULL);
+rs2_frame* decimated = rs2_wait_for_frame(decimated_queue, 5000, NULL);
+
+rs2_process_frame(spatial_filter, decimated, NULL);
+rs2_frame* spatially_filtered = rs2_wait_for_frame(spatial_queue, 5000, NULL);
+
+// Use spatially_filtered...
+// Remember to release frames when done
+rs2_release_frame(spatially_filtered);
+```
+
+---
+
+## Performance considerations
+
+<AccordionGroup>
+  <Accordion title="Float vs discrete input">
+    All filters support both discrete (integer) and floating-point input. Floating-point (disparity) input is used by D400 stereo cameras and enables the full quality of the spatial and temporal filters. Applying filters to the raw discrete Z16 depth output is possible but not recommended — convert to disparity first with `rs2::disparity_transform`.
+  </Accordion>
+  <Accordion title="One filter instance per source">
+    Filters track the frame source internally. If you feed frames from different cameras or resolutions into the same filter instance, some filters (particularly temporal) must re-initialize. This causes a performance spike and invalidates stored history. Always maintain one filter chain per camera.
+  </Accordion>
+  <Accordion title="Memory allocation">
+    Filters return new frames from an internal pool. No heap allocations occur after the initial warm-up period. Each filter in the chain holds one queued output frame; deep chains do not significantly increase memory consumption.
+  </Accordion>
+</AccordionGroup>

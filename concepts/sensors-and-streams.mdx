@@ -1,0 +1,303 @@
+---
+title: "Sensors and streams"
+description: "How rs2::sensor relates to rs2::device, the available stream types, stream_profile selection, and how to open and start sensors directly."
+---
+
+RealSense devices expose their hardware through a hierarchy of `rs2::device` → `rs2::sensor` → `rs2::stream_profile`. Understanding this hierarchy is essential when using the low-level Device/Sensor API for advanced control.
+
+## Device and sensor relationship
+
+A `rs2::device` represents a single physical RealSense camera. Each device contains one or more sensors, queryable via `device::query_sensors()`. A sensor corresponds to a physical imaging or IMU module inside the device.
+
+```
+rs2::context
+    └── rs2::device  (e.g., Intel RealSense D435)
+            ├── Stereo Module sensor  → depth, infrared L, infrared R streams
+            └── RGB Camera sensor     → color stream
+```
+
+Sensors are independent: they have their own power management, their own option sets (gain, exposure, etc.), and can be opened and started independently. However, streams within the same sensor share hardware resources and must be configured together.
+
+### Enumerating devices and sensors
+
+```cpp
+rs2::context ctx;
+
+for (rs2::device dev : ctx.query_devices()) {
+    std::cout << dev.get_info(RS2_CAMERA_INFO_NAME) << " — "
+              << dev.get_info(RS2_CAMERA_INFO_SERIAL_NUMBER) << "\n";
+
+    for (rs2::sensor sensor : dev.query_sensors()) {
+        std::cout << "  Sensor: "
+                  << sensor.get_info(RS2_CAMERA_INFO_NAME) << "\n";
+    }
+}
+```
+
+You can also get a flat list of all sensors across all devices:
+
+```cpp
+std::vector<rs2::sensor> all_sensors = ctx.query_all_sensors();
+```
+
+---
+
+## Stream types
+
+librealsense2 supports the following stream types, identified by the `rs2_stream` enum:
+
+<AccordionGroup>
+  <Accordion title="RS2_STREAM_DEPTH">
+    Depth data. Each pixel value represents the distance from the camera to the surface at that point, in depth units (typically 16-bit unsigned integers). Use `depth_frame::get_distance(x, y)` for metric values in meters, or multiply the raw value by `depth_sensor::get_depth_scale()`.
+
+    Common formats: `RS2_FORMAT_Z16`
+  </Accordion>
+
+  <Accordion title="RS2_STREAM_COLOR">
+    RGB or YUV video from the built-in color camera. Suitable for texture mapping onto point clouds or for general computer vision.
+
+    Common formats: `RS2_FORMAT_RGB8`, `RS2_FORMAT_BGR8`, `RS2_FORMAT_YUYV`, `RS2_FORMAT_RGBA8`
+  </Accordion>
+
+  <Accordion title="RS2_STREAM_INFRARED">
+    Raw infrared image(s) from the stereo module. D400 devices provide two infrared streams (index 1 and 2, corresponding to the left and right imagers). Useful for visual SLAM or for inspecting the raw stereo input.
+
+    Common formats: `RS2_FORMAT_Y8`, `RS2_FORMAT_Y16`
+  </Accordion>
+
+  <Accordion title="RS2_STREAM_FISHEYE">
+    Wide field-of-view monochrome video from fisheye cameras (e.g., T265 tracking camera). Provides a distorted wide-angle image suitable for visual odometry.
+
+    Common formats: `RS2_FORMAT_Y8`
+  </Accordion>
+
+  <Accordion title="RS2_STREAM_GYRO / RS2_STREAM_ACCEL">
+    IMU data from the built-in motion module. Gyroscope data is reported as angular velocity (rad/s); accelerometer data as linear acceleration (m/s²). Both are delivered as `rs2::motion_frame`.
+
+    Common formats: `RS2_FORMAT_MOTION_XYZ32F`
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## stream_profile
+
+A `rs2::stream_profile` describes a single stream configuration: its type, format, frame rate, and (for video streams) resolution. Before opening a sensor, you select one or more profiles from the sensor's list of supported configurations.
+
+### stream_profile fields
+
+| Method | Description |
+|---|---|
+| `stream_type()` | The `rs2_stream` enum value (depth, color, infrared, etc.) |
+| `format()` | The `rs2_format` enum value (Z16, RGB8, Y8, etc.) |
+| `fps()` | Frame rate in frames per second |
+| `stream_index()` | Used to distinguish multiple streams of the same type (e.g., left vs right infrared) |
+| `is_default()` | Whether this profile is the default selection for this stream type |
+
+For video streams, cast to `rs2::video_stream_profile` to access resolution:
+
+```cpp
+auto vp = profile.as<rs2::video_stream_profile>();
+std::cout << vp.width() << "x" << vp.height() << "\n";
+rs2_intrinsics intr = vp.get_intrinsics(); // camera intrinsic parameters
+```
+
+For motion streams, cast to `rs2::motion_stream_profile` to access IMU intrinsics:
+
+```cpp
+auto mp = profile.as<rs2::motion_stream_profile>();
+rs2_motion_device_intrinsic intrin = mp.get_motion_intrinsics();
+// intrin.data contains the 3x4 scale/bias matrix
+// intrin.noise_variances and intrin.bias_variances for sensor noise model
+```
+
+### Querying available profiles
+
+```cpp
+rs2::context ctx;
+rs2::device dev = ctx.query_devices()[0];
+rs2::sensor depth_sensor = dev.query_sensors()[0];
+
+for (auto& profile : depth_sensor.get_stream_profiles()) {
+    if (auto vp = profile.as<rs2::video_stream_profile>()) {
+        std::cout << profile.stream_name()
+                  << " " << vp.width() << "x" << vp.height()
+                  << " @ " << profile.fps() << " fps"
+                  << " " << rs2_format_to_string(profile.format())
+                  << (profile.is_default() ? " [default]" : "")
+                  << "\n";
+    }
+}
+```
+
+In Python:
+
+```python
+import pyrealsense2 as rs
+
+ctx = rs.context()
+dev = ctx.query_devices()[0]
+sensor = dev.query_sensors()[0]
+
+for profile in sensor.get_stream_profiles():
+    vp = profile.as_video_stream_profile()
+    if vp:
+        print(
+            f"{profile.stream_name()} "
+            f"{vp.width()}x{vp.height()} "
+            f"@ {profile.fps()} fps "
+            f"{profile.format()}"
+            f"{' [default]' if profile.is_default() else ''}"
+        )
+```
+
+---
+
+## Opening and starting a sensor
+
+The sensor lifecycle is: `open()` → `start()` → `stop()` → `close()`.
+
+- **`open(profile)`** — claims exclusive access to the sensor and commits to a stream configuration.
+- **`start(callback)`** — begins delivering frames to the provided callback.
+- **`stop()`** — stops frame delivery; blocks until pending callbacks return.
+- **`close()`** — releases exclusive sensor access.
+
+### Streaming a single profile
+
+```cpp
+rs2::context ctx;
+rs2::device dev = ctx.query_devices()[0];
+rs2::sensor depth_sensor = dev.query_sensors()[0];
+
+// Find a 640x480 Z16 profile at 30 fps
+rs2::stream_profile chosen;
+for (auto& p : depth_sensor.get_stream_profiles()) {
+    auto vp = p.as<rs2::video_stream_profile>();
+    if (vp && vp.width() == 640 && vp.height() == 480
+           && p.format() == RS2_FORMAT_Z16 && p.fps() == 30) {
+        chosen = p;
+        break;
+    }
+}
+
+depth_sensor.open(chosen);
+depth_sensor.start([](rs2::frame f) {
+    auto depth = f.as<rs2::depth_frame>();
+    if (depth) {
+        float dist = depth.get_distance(depth.get_width() / 2,
+                                        depth.get_height() / 2);
+        std::cout << "Center: " << dist << " m\n";
+    }
+});
+
+// Stream for a while...
+std::this_thread::sleep_for(std::chrono::seconds(5));
+
+depth_sensor.stop();
+depth_sensor.close();
+```
+
+### Opening multiple interdependent streams
+
+Streams within the same sensor that share hardware must be opened together using the vector overload of `open()`. On D400, depth depends on infrared, so they share a resolution constraint:
+
+```cpp
+std::vector<rs2::stream_profile> selected;
+for (auto& p : depth_sensor.get_stream_profiles()) {
+    auto vp = p.as<rs2::video_stream_profile>();
+    if (!vp) continue;
+    if (vp.width() != 640 || vp.height() != 480 || p.fps() != 30) continue;
+    if (p.stream_type() == RS2_STREAM_DEPTH
+     || p.stream_type() == RS2_STREAM_INFRARED) {
+        selected.push_back(p);
+    }
+}
+
+// Open both depth and infrared together
+depth_sensor.open(selected);
+depth_sensor.start([](rs2::frame f) {
+    std::cout << f.get_profile().stream_name()
+              << " frame #" << f.get_frame_number() << "\n";
+});
+```
+
+---
+
+## Sensor specializations
+
+`rs2::sensor` can be extended to typed sensor subtypes using `is<T>()` and `as<T>()`:
+
+<CardGroup cols={2}>
+  <Card title="rs2::depth_sensor">
+    Adds `get_depth_scale()` — the conversion factor from raw depth units to meters.
+  </Card>
+  <Card title="rs2::color_sensor">
+    Identifies the sensor as a color camera. Inherits standard sensor options (exposure, gain, white balance, etc.).
+  </Card>
+  <Card title="rs2::motion_sensor">
+    Identifies the sensor as an IMU (gyroscope + accelerometer).
+  </Card>
+  <Card title="rs2::fisheye_sensor">
+    Identifies the sensor as a fisheye camera module.
+  </Card>
+  <Card title="rs2::roi_sensor">
+    Adds `set_region_of_interest()` / `get_region_of_interest()` for auto-exposure ROI control.
+  </Card>
+  <Card title="rs2::depth_stereo_sensor">
+    Extends `depth_sensor` with `get_stereo_baseline()` for D400 stereo modules.
+  </Card>
+</CardGroup>
+
+```cpp
+// Check and use the depth sensor extension
+if (auto ds = sensor.as<rs2::depth_sensor>()) {
+    float scale = ds.get_depth_scale();
+    std::cout << "Depth scale: " << scale << " m/unit\n";
+}
+
+// Check and configure ROI
+if (auto roi = sensor.as<rs2::roi_sensor>()) {
+    rs2::region_of_interest region;
+    region.min_x = 200; region.min_y = 150;
+    region.max_x = 440; region.max_y = 330;
+    roi.set_region_of_interest(region);
+}
+```
+
+---
+
+## Sensor options
+
+Every sensor exposes a set of controllable options (`rs2_option` values). You can query and set them at any time while the sensor is open:
+
+```cpp
+// Query the exposure option
+if (sensor.supports(RS2_OPTION_EXPOSURE)) {
+    auto range = sensor.get_option_range(RS2_OPTION_EXPOSURE);
+    std::cout << "Exposure range: ["
+              << range.min << ", " << range.max
+              << "] step " << range.step
+              << " default " << range.def << "\n";
+
+    // Set exposure manually
+    sensor.set_option(RS2_OPTION_ENABLE_AUTO_EXPOSURE, 0.0f); // disable auto
+    sensor.set_option(RS2_OPTION_EXPOSURE, 8500.0f);
+}
+```
+
+---
+
+## Getting sensor-recommended filters
+
+Each sensor can recommend a set of post-processing filters appropriate for its output:
+
+```cpp
+auto filters = sensor.get_recommended_filters();
+for (auto& f : filters) {
+    std::cout << f.get_info(RS2_CAMERA_INFO_NAME) << "\n";
+}
+```
+
+<Note>
+The pipeline uses `get_recommended_filters()` internally when you do not provide explicit processing blocks. For full control over which filters are applied and in what order, apply them manually — see [Post-processing filters](/concepts/post-processing-filters).
+</Note>

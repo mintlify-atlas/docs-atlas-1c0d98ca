@@ -1,0 +1,219 @@
+---
+title: "API Architecture"
+description: "Understanding the two-tier API design: the high-level Pipeline API for application developers and the low-level Device/Sensor API for advanced control."
+---
+
+The RealSense SDK 2.0 provides access to configuration, control, and streaming of data from RealSense depth cameras through two distinct API tiers. Choosing the right tier depends on how much control your application needs over the camera hardware.
+
+<CardGroup cols={2}>
+  <Card title="Pipeline API" icon="layers">
+    Recommended for application developers who want working depth data without managing hardware details. The pipeline selects optimal settings automatically.
+  </Card>
+  <Card title="Device/Sensor API" icon="cpu">
+    Recommended for advanced researchers, framework developers, and VR/AR developers who need direct control over individual sensors, streaming threads, and ASIC registers.
+  </Card>
+</CardGroup>
+
+## High-level Pipeline API
+
+The Pipeline API lets you focus on camera output rather than hardware configuration. The `rs2::pipeline` class selects the best camera settings according to the output your application requires, activates the camera, manages streaming threads, and provides time-synchronized frames across all active streams.
+
+The pipeline also provides access to the underlying low-level device interface — so sensor information and fine-tuning capabilities remain accessible when needed, without requiring you to manage them yourself.
+
+### What the pipeline handles for you
+
+- Selects optimal stream configuration for the attached device
+- Manages OS-level streaming threads
+- Delivers time-synchronized framesets from all active streams
+- Owns device resources for the duration of streaming
+- Provides a clean start/stop lifecycle
+
+### Processing blocks available at the pipeline level
+
+The pipeline API is accompanied by processing blocks for common image operations:
+
+| Block | Purpose |
+|---|---|
+| `rs2::syncer` | Synchronize any set of asynchronous streams using hardware timestamps |
+| `rs2::align` | Align streams to a common viewport using camera calibration |
+| `rs2::pointcloud` | Project depth data into 3D space |
+| `rs2::decimation_filter` | Reduce scene complexity and improve performance |
+| `rs2::spatial_filter` | Edge-preserving spatial smoothing |
+| `rs2::temporal_filter` | Temporal smoothing using frame history |
+
+### Minimal working example
+
+<CodeGroup>
+
+```cpp main.cpp
+#include <librealsense2/rs.hpp>
+#include <iostream>
+
+int main() {
+    rs2::pipeline pipe;
+
+    // Start with default configuration — pipeline selects device and streams
+    rs2::pipeline_profile profile = pipe.start();
+
+    while (true) {
+        // Block until a synchronized set of frames is available
+        rs2::frameset frames = pipe.wait_for_frames();
+
+        rs2::depth_frame depth = frames.get_depth_frame();
+        float dist = depth.get_distance(depth.get_width() / 2,
+                                        depth.get_height() / 2);
+        std::cout << "Center distance: " << dist << " m\n";
+    }
+
+    pipe.stop();
+    return 0;
+}
+```
+
+```python main.py
+import pyrealsense2 as rs
+
+pipe = rs.pipeline()
+
+# Start with default configuration
+profile = pipe.start()
+
+try:
+    while True:
+        frames = pipe.wait_for_frames()
+        depth = frames.get_depth_frame()
+        if not depth:
+            continue
+
+        w, h = depth.get_width(), depth.get_height()
+        dist = depth.get_distance(w // 2, h // 2)
+        print(f"Center distance: {dist:.3f} m")
+finally:
+    pipe.stop()
+```
+
+</CodeGroup>
+
+### When to use the Pipeline API
+
+<AccordionGroup>
+  <Accordion title="Use the Pipeline API when...">
+    - You need working depth or color data quickly
+    - You do not need to control individual sensor settings before streaming starts
+    - You want automatic thread and resource management
+    - You are building a proof-of-concept or application prototype
+    - You do not need to interleave frames from multiple independently-configured sensors
+  </Accordion>
+  <Accordion title="Limitations of the Pipeline API">
+    - Calling device/sensor streaming APIs directly while the pipeline is active causes undefined behavior
+    - The pipeline selects the streaming device on `start()` — you cannot change device ownership mid-stream
+    - Callback-based streaming (`pipe.start(callback)`) makes `wait_for_frames()` and `poll_for_frames()` unavailable
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Low-level Device/Sensor API
+
+The Low-Level Device API gives you direct control over each physical sensor inside a RealSense device. RealSense devices contain multiple sensors — for example, the D400 series includes a stereo depth module (infrared left/right) and a separate RGB camera sensor.
+
+```
+rs2::context
+    └── rs2::device
+            ├── Stereo Depth Sensor  (infrared left, infrared right, depth)
+            └── RGB Color Sensor     (color)
+```
+
+### Key characteristics
+
+- **Per-sensor power management**: each sensor has independent power state and control.
+- **Concurrent multi-application use**: different sensors can be safely used from different applications; they can only influence each other indirectly.
+- **Stream grouping**: streams within a single sensor must be configured together because they share hardware resources. For example, depth and infrared streams on the D400 must use the same resolution.
+- **Sensor extensions**: sensors can be extended to expose additional capabilities. The `rs2::depth_sensor` extension exposes `get_depth_scale()`; `rs2::roi_sensor` exposes region-of-interest control for auto-exposure.
+- **Callback-based delivery**: frames are delivered to a user-provided callback invoked from the OS I/O thread for minimal latency.
+- **Advanced Mode** (D400 series): direct access to ASIC registers that control depth generation.
+
+### Enumerating devices and sensors
+
+```cpp
+rs2::context ctx;
+rs2::device_list devices = ctx.query_devices();
+
+for (rs2::device dev : devices) {
+    std::cout << "Device: "
+              << dev.get_info(RS2_CAMERA_INFO_NAME) << "\n";
+
+    for (rs2::sensor sensor : dev.query_sensors()) {
+        std::cout << "  Sensor: "
+                  << sensor.get_info(RS2_CAMERA_INFO_NAME) << "\n";
+
+        for (auto& profile : sensor.get_stream_profiles()) {
+            std::cout << "    Stream: "
+                      << profile.stream_name() << "\n";
+        }
+    }
+}
+```
+
+### Streaming with a callback
+
+The user-provided callback runs on the OS I/O thread. Any object implementing `void operator()(rs2::frame)` is valid, including lambdas:
+
+```cpp
+rs2::context ctx;
+auto devices = ctx.query_devices();
+rs2::device dev = devices[0];
+
+auto sensors = dev.query_sensors();
+rs2::sensor depth_sensor = sensors[0];
+
+// Select the first available stream profile
+auto profiles = depth_sensor.get_stream_profiles();
+depth_sensor.open(profiles[0]);
+
+depth_sensor.start([](rs2::frame f) {
+    std::cout << "Frame #" << f.get_frame_number()
+              << " timestamp: " << f.get_timestamp() << " ms\n";
+});
+
+// ... later
+depth_sensor.stop();
+depth_sensor.close();
+```
+
+<Warning>
+`rs2::sensor::stop()` blocks until all pending callbacks return. You can safely use the device object inside a callback, but you must not call `stop()` from within the callback itself.
+</Warning>
+
+### When to use the Device/Sensor API
+
+<AccordionGroup>
+  <Accordion title="Use the Device/Sensor API when...">
+    - You need to configure sensor options (exposure, gain, laser power, etc.) before streaming starts
+    - You want to stream only specific sensors independently
+    - You are building a framework, middleware layer, or tool on top of librealsense
+    - You need the lowest possible latency (direct OS thread callbacks)
+    - You are developing for VR/AR and need precise control of synchronization and spatial mapping
+    - You need access to D400 Advanced Mode ASIC controls
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Choosing between the two APIs
+
+| Requirement | Pipeline API | Device/Sensor API |
+|---|:---:|:---:|
+| Quick prototype | Yes | — |
+| Automatic stream selection | Yes | — |
+| Managed threading | Yes | — |
+| Time-synchronized framesets | Yes | Manual (via `rs2::syncer`) |
+| Sensor option control before start | Via `config.resolve()` | Yes |
+| Per-sensor callback delivery | — | Yes |
+| Minimum latency | — | Yes |
+| Advanced Mode / ASIC control | — | Yes |
+| Multi-device synchronization | — | Yes |
+
+<Tip>
+The pipeline internally uses the Device/Sensor API and exposes access to the underlying device via `pipeline_profile::get_device()`. You can use both APIs together: start with the pipeline for convenience, then reach through to the device for advanced controls.
+</Tip>

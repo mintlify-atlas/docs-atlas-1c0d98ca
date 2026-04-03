@@ -1,0 +1,333 @@
+---
+title: "Examples Overview"
+description: "A guide to all included C++ code examples for RealSense SDK 2.0, from minimal depth streaming to IMU fusion, multi-camera setups, and post-processing pipelines."
+---
+
+The SDK ships with a set of ready-to-build C++ examples that demonstrate common patterns for working with RealSense cameras. Each example is self-contained in its own directory under [`examples/`](https://github.com/realsenseai/librealsense/tree/master/examples) in the repository.
+
+The table below gives a quick overview. Examples are roughly ordered by complexity.
+
+| Example | Level | What it covers |
+|---|---|---|
+| [hello-realsense](#hello-realsense) | Beginner | Minimal depth streaming |
+| [capture](#capture) | Beginner | Multi-stream rendering |
+| [save-to-disk](#save-to-disk) | Beginner | Headless frame capture |
+| [multicam](#multicam) | Beginner | Multiple cameras simultaneously |
+| [pointcloud](#pointcloud) | Beginner | 3D point cloud generation |
+| [align](#align) | Intermediate | Depth-to-color spatial alignment |
+| [measure](#measure) | Intermediate | Real-world distance measurement |
+| [post-processing](#post-processing) | Intermediate | Depth filter pipeline |
+| [record-playback](#record-playback) | Intermediate | Recording and replaying sessions |
+| [motion](#motion) | Intermediate | IMU gyroscope and accelerometer |
+| [sensor-control](#sensor-control) | Advanced | Direct `rs2::sensor` API |
+
+---
+
+## hello-realsense
+
+**Source:** [`examples/hello-realsense/`](https://github.com/realsenseai/librealsense/tree/master/examples/hello-realsense)
+
+The simplest possible RealSense application. It connects to the first available depth camera, starts a default pipeline, and continuously prints the distance in meters to the object at the center of the frame.
+
+```cpp
+#include <librealsense2/rs.hpp>
+#include <iostream>
+
+int main() try
+{
+    // Create and start the pipeline with default configuration
+    rs2::pipeline p;
+    p.start();
+
+    while (true)
+    {
+        // Block until the next coherent frameset arrives
+        rs2::frameset frames = p.wait_for_frames();
+
+        // Extract the depth frame
+        rs2::depth_frame depth = frames.get_depth_frame();
+
+        auto width  = depth.get_width();
+        auto height = depth.get_height();
+
+        // Query the distance at the center pixel
+        float dist_to_center = depth.get_distance(width / 2, height / 2);
+
+        std::cout << "The camera is facing an object "
+                  << dist_to_center << " meters away \r";
+    }
+    return EXIT_SUCCESS;
+}
+catch (const rs2::error & e)
+{
+    std::cerr << "RealSense error calling " << e.get_failed_function()
+              << "(" << e.get_failed_args() << "):\n    " << e.what() << std::endl;
+    return EXIT_FAILURE;
+}
+```
+
+**Key APIs:** `rs2::pipeline`, `rs2::frameset`, `rs2::depth_frame`, `depth_frame::get_distance()`
+
+---
+
+## capture
+
+**Source:** [`examples/capture/`](https://github.com/realsenseai/librealsense/tree/master/examples/capture)
+
+Starts the default pipeline (Depth + Color, and IMU streams when available) and renders all active streams in a single window using OpenGL. Applies an `rs2::colorizer` to convert the 12-bit grayscale depth image into a human-readable RGB heat map, and an `rs2::rates_printer` filter to display per-stream frame rates in the console.
+
+```cpp
+rs2::pipeline pipe;
+rs2::colorizer color_map;
+rs2::rates_printer printer;
+
+pipe.start();
+
+while (app)
+{
+    rs2::frameset data = pipe.wait_for_frames()
+                             .apply_filter(printer)    // print frame rates
+                             .apply_filter(color_map); // colorize depth
+    app.show(data);
+}
+```
+
+**Key APIs:** `rs2::colorizer`, `rs2::rates_printer`, `frameset::apply_filter()`
+
+---
+
+## save-to-disk
+
+**Source:** [`examples/save-to-disk/`](https://github.com/realsenseai/librealsense/tree/master/examples/save-to-disk)
+
+Demonstrates how to save video frames to PNG files on headless systems without a display. Useful for embedded deployments or server-side pipelines where no GUI is available.
+
+---
+
+## multicam
+
+**Source:** [`examples/multicam/`](https://github.com/realsenseai/librealsense/tree/master/examples/multicam)
+
+Streams from all connected RealSense devices simultaneously, rendering each stream in a mosaic view. Uses one `rs2::pipeline` per device and a shared `rs2::context` to enumerate cameras.
+
+```cpp
+rs2::context ctx;
+std::vector<rs2::pipeline> pipelines;
+
+for (auto&& dev : ctx.query_devices())
+{
+    rs2::pipeline pipe(ctx);
+    rs2::config cfg;
+    cfg.enable_device(dev.get_info(RS2_CAMERA_INFO_SERIAL_NUMBER));
+    pipe.start(cfg);
+    pipelines.emplace_back(pipe);
+}
+```
+
+A non-blocking `poll_for_frames()` call is used in the main loop so the UI remains responsive even when some cameras drop frames.
+
+**Key APIs:** `rs2::context`, `rs2::config::enable_device()`, `pipeline::poll_for_frames()`
+
+---
+
+## pointcloud
+
+**Source:** [`examples/pointcloud/`](https://github.com/realsenseai/librealsense/tree/master/examples/pointcloud)
+
+Generates and interactively visualizes a textured 3D point cloud. The `rs2::pointcloud` class computes 3D vertex positions and UV texture coordinates from the depth frame. The color frame is used as the texture. Mouse callbacks let the user rotate and zoom the view.
+
+```cpp
+rs2::pointcloud pc;
+rs2::points points;
+rs2::pipeline pipe;
+pipe.start();
+
+while (app)
+{
+    auto frames = pipe.wait_for_frames();
+    auto depth  = frames.get_depth_frame();
+    auto color  = frames.get_color_frame();
+
+    // Calculate point cloud from depth
+    points = pc.calculate(depth);
+    // Map the color image as the point cloud texture
+    pc.map_to(color);
+
+    draw_pointcloud(app, app_state, points);
+}
+```
+
+**Key APIs:** `rs2::pointcloud`, `rs2::points`, `points::get_vertices()`, `points::get_texture_coordinates()`
+
+---
+
+## align
+
+**Source:** [`examples/align/`](https://github.com/realsenseai/librealsense/tree/master/examples/align)
+
+Introduces spatial stream alignment: translating pixels from one camera viewport (e.g., depth sensor) to another (e.g., color sensor) so that they correspond to the same 3D points. The `rs2::align` class handles this transformation.
+
+```cpp
+rs2::config cfg;
+cfg.enable_stream(RS2_STREAM_DEPTH);
+cfg.enable_stream(RS2_STREAM_COLOR);
+pipe.start(cfg);
+
+// Align depth frames to the color viewport
+rs2::align align_to_color(RS2_STREAM_COLOR);
+
+auto frameset = pipe.wait_for_frames();
+frameset = align_to_color.process(frameset);
+```
+
+The example renders the aligned streams blended on top of each other using OpenGL alpha blending, with a slider to control transparency and checkboxes to toggle alignment direction.
+
+<Note>
+  Aligned frames are synthetic — they may contain occlusion artifacts (pixels the target sensor couldn't see in the original viewport) and their resolution is resampled to match the target stream via nearest-neighbor interpolation.
+</Note>
+
+**Key APIs:** `rs2::align`, `rs2::config::enable_stream()`
+
+---
+
+## measure
+
+**Source:** [`examples/measure/`](https://github.com/realsenseai/librealsense/tree/master/examples/measure)
+
+A practical demonstration of measuring real-world distances using depth data. The user clicks two points in the color-overlaid depth view and the application computes the 3D Euclidean distance between them using `rs2_deproject_pixel_to_point`.
+
+The example applies a full post-processing chain (decimation → disparity transform → spatial filter → temporal filter → disparity-to-depth) to minimize holes before measurement, and uses the **High Accuracy** depth preset for the D400 series:
+
+```cpp
+auto sensor = profile.get_device().first<rs2::depth_sensor>();
+sensor.set_option(RS2_OPTION_VISUAL_PRESET, RS2_RS400_VISUAL_PRESET_HIGH_ACCURACY);
+```
+
+Post-processing runs on a background thread to keep the UI responsive, communicating with the render thread via `rs2::frame_queue`.
+
+**Key APIs:** `rs2_deproject_pixel_to_point`, `rs2::spatial_filter`, `rs2::temporal_filter`, `rs2::frame_queue`
+
+---
+
+## post-processing
+
+**Source:** [`examples/post-processing/`](https://github.com/realsenseai/librealsense/tree/master/examples/post-processing)
+
+Demonstrates the full library of built-in depth post-processing filters, displayed as a split point-cloud view (original vs. filtered) with ImGui controls to toggle each filter on or off and adjust its parameters.
+
+The recommended filter order for stereo-based cameras (D400 series) is:
+
+```
+Depth Frame
+  → Decimation Filter   (reduces resolution, closes small holes)
+  → Depth→Disparity     (convert to disparity domain for uniform noise)
+  → Spatial Filter      (edge-preserving smoothing)
+  → Temporal Filter     (inter-frame depth persistence)
+  → Disparity→Depth     (convert back to depth)
+  → Hole Filling Filter (fill remaining invalid pixels)
+  → Filtered Depth
+```
+
+```cpp
+rs2::decimation_filter  dec_filter;
+rs2::spatial_filter     spat_filter;
+rs2::temporal_filter    temp_filter;
+rs2::disparity_transform depth_to_disparity(true);
+rs2::disparity_transform disparity_to_depth(false);
+
+rs2::frame filtered = depth_frame;
+filtered = dec_filter.process(filtered);
+filtered = depth_to_disparity.process(filtered);
+filtered = spat_filter.process(filtered);
+filtered = temp_filter.process(filtered);
+filtered = disparity_to_depth.process(filtered);
+```
+
+**Key APIs:** `rs2::decimation_filter`, `rs2::spatial_filter`, `rs2::temporal_filter`, `rs2::disparity_transform`, `rs2::rotation_filter`
+
+---
+
+## record-playback
+
+**Source:** [`examples/record-playback/`](https://github.com/realsenseai/librealsense/tree/master/examples/record-playback)
+
+Shows how to record a live camera session to a `.bag` file using `rs2::recorder`, and later play it back frame-by-frame using `rs2::playback`. Both devices are used via the standard `rs2::pipeline` API by providing an appropriate `rs2::config`.
+
+```cpp
+// Start recording to a file
+rs2::config cfg;
+cfg.enable_record_to_file("a.bag");
+pipe->start(cfg);
+
+// Pause and resume recording
+device.as<rs2::recorder>().pause();
+device.as<rs2::recorder>().resume();
+
+// Play back a recorded file
+rs2::config play_cfg;
+play_cfg.enable_device_from_file("a.bag");
+pipe->start(play_cfg);
+```
+
+During playback, `poll_for_frames()` is used instead of `wait_for_frames()` because the file may run out of frames, and the example renders a seek bar to let the user scrub through the recording.
+
+**Key APIs:** `rs2::recorder`, `rs2::playback`, `config::enable_record_to_file()`, `config::enable_device_from_file()`
+
+---
+
+## motion
+
+**Source:** [`examples/motion/`](https://github.com/realsenseai/librealsense/tree/master/examples/motion)
+
+<Note>
+  This example requires a device with an integrated IMU, such as the D435i.
+</Note>
+
+Reads gyroscope and accelerometer streams and fuses them using a **complementary filter** to estimate the camera's orientation (Euler angles). A 3D model of the camera rotates in real time to reflect the computed orientation.
+
+IMU frames are processed asynchronously via a pipeline callback to minimize latency:
+
+```cpp
+rs2::config cfg;
+cfg.enable_stream(RS2_STREAM_ACCEL, RS2_FORMAT_MOTION_XYZ32F);
+cfg.enable_stream(RS2_STREAM_GYRO,  RS2_FORMAT_MOTION_XYZ32F);
+
+auto profile = pipe.start(cfg, [&](rs2::frame frame)
+{
+    auto motion = frame.as<rs2::motion_frame>();
+    if (motion.get_profile().stream_type() == RS2_STREAM_GYRO)
+    {
+        double ts = motion.get_timestamp();
+        rs2_vector gyro_data = motion.get_motion_data();
+        algo.process_gyro(gyro_data, ts);
+    }
+    if (motion.get_profile().stream_type() == RS2_STREAM_ACCEL)
+    {
+        rs2_vector accel_data = motion.get_motion_data();
+        algo.process_accel(accel_data);
+    }
+});
+```
+
+The complementary filter parameter `alpha = 0.98` gives 98% weight to the gyroscope (low drift in the short term) and 2% to the accelerometer (long-term stability).
+
+**Key APIs:** `rs2::motion_frame`, `rs2_vector`, `motion_frame::get_motion_data()`, pipeline callback API
+
+---
+
+## sensor-control
+
+**Source:** [`examples/sensor-control/`](https://github.com/realsenseai/librealsense/tree/master/examples/sensor-control)
+
+A comprehensive tutorial for the lower-level `rs2::sensor` API — the layer beneath `rs2::pipeline`. It demonstrates how to:
+
+- Enumerate all connected devices via `rs2::context`
+- Query device information, sensor names, and streaming profiles
+- Read and write sensor options (exposure, gain, laser power, etc.)
+- Stream directly from a sensor without pipeline synchronization
+
+This is the starting point for applications that need custom synchronization logic, direct sensor access, or fine-grained control over individual stream profiles.
+
+Detailed inline documentation is in [`api_how_to.h`](https://github.com/realsenseai/librealsense/tree/master/examples/sensor-control/api_how_to.h).
+
+**Key APIs:** `rs2::context`, `rs2::device`, `rs2::sensor`, `rs2::stream_profile`, `sensor::get_option()`, `sensor::set_option()`

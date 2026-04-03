@@ -1,0 +1,167 @@
+---
+title: "Multiple cameras"
+description: "Enumerate and stream from multiple RealSense devices simultaneously using rs2::context and per-device pipelines."
+---
+
+The RealSense SDK allows any number of connected devices to stream at the same time. Each device gets its own `rs2::pipeline` instance tied to the shared `rs2::context`.
+
+---
+
+## Enumerating connected devices
+
+`rs2::context` is the entry point for device discovery. Call `query_devices()` to get a snapshot of all currently connected RealSense devices.
+
+```cpp
+#include <librealsense2/rs.hpp>
+
+rs2::context ctx;
+auto device_list = ctx.query_devices();
+
+std::cout << device_list.size() << " device(s) found\n";
+
+for (auto&& dev : device_list)
+{
+    std::cout << "Serial: "
+              << dev.get_info(RS2_CAMERA_INFO_SERIAL_NUMBER) << "\n";
+    std::cout << "Name:   "
+              << dev.get_info(RS2_CAMERA_INFO_NAME) << "\n";
+}
+```
+
+<Note>
+Each `rs2::device` handle is valid until the context is destroyed or the device is physically disconnected. Capture serial numbers before opening pipelines so you have stable identifiers.
+</Note>
+
+---
+
+## Streaming from multiple cameras simultaneously
+
+The recommended pattern is one `rs2::pipeline` per device, each configured with `cfg.enable_device(serial)` to pin it to a specific camera.
+
+```cpp
+#include <librealsense2/rs.hpp>
+#include <vector>
+#include <string>
+
+rs2::context ctx;
+
+// 1. Capture serial numbers before opening any stream
+std::vector<std::string> serials;
+for (auto&& dev : ctx.query_devices())
+    serials.push_back(dev.get_info(RS2_CAMERA_INFO_SERIAL_NUMBER));
+
+// 2. Start one pipeline per device
+std::vector<rs2::pipeline> pipelines;
+for (auto&& serial : serials)
+{
+    rs2::pipeline pipe(ctx);  // pass the shared context
+    rs2::config cfg;
+    cfg.enable_device(serial);
+    pipe.start(cfg);
+    pipelines.emplace_back(pipe);
+}
+
+// 3. Poll frames from every pipeline in the main loop
+std::map<int, rs2::frame> render_frames;
+
+while (true)
+{
+    for (auto&& pipe : pipelines)
+    {
+        rs2::frameset fs;
+        if (pipe.poll_for_frames(&fs))
+        {
+            for (const rs2::frame& f : fs)
+                render_frames[f.get_profile().unique_id()] = f;
+        }
+    }
+    // render_frames now holds the latest frame per stream across all devices
+}
+```
+
+<Tip>
+Pass the same `rs2::context` instance to every `rs2::pipeline` constructor. This allows the SDK to coordinate USB bandwidth allocation across devices and avoid conflicts.
+</Tip>
+
+---
+
+## Applying per-device colorizers
+
+When displaying depth from multiple cameras, keep a separate `rs2::colorizer` for each device. Colorizers maintain internal state (histogram equalization), so sharing one across devices would produce incorrect colors.
+
+```cpp
+#include <map>
+
+// Map serial number → colorizer
+std::map<std::string, rs2::colorizer> colorizers;
+for (auto&& serial : serials)
+    colorizers[serial] = rs2::colorizer();
+
+// In the render loop, look up the colorizer by the frame's source device
+for (const auto& frame : new_frames)
+{
+    auto serial = rs2::sensor_from_frame(frame)
+                      ->get_info(RS2_CAMERA_INFO_SERIAL_NUMBER);
+    render_frames[frame.get_profile().unique_id()] =
+        colorizers[serial].process(frame);
+}
+```
+
+---
+
+## Frame synchronization considerations
+
+<AccordionGroup>
+  <Accordion title="No hardware synchronization by default">
+    Each RealSense device streams independently on its own clock. Frames from different devices are not time-aligned out of the box. If you need synchronized captures (e.g., for multi-view 3D reconstruction), use the hardware sync cable available on D400-series devices to lock the capture trigger across devices.
+  </Accordion>
+  <Accordion title="Using poll_for_frames vs. wait_for_frames">
+    In a multi-camera loop, use `poll_for_frames` rather than `wait_for_frames`. `wait_for_frames` blocks until a complete frameset arrives, which means a slow or stalled device will hold up processing for all other cameras. `poll_for_frames` returns `false` immediately if no frameset is ready, letting the loop continue.
+
+    ```cpp
+    rs2::frameset fs;
+    if (pipe.poll_for_frames(&fs))
+    {
+        // process fs
+    }
+    // else: no frames ready yet — move on to the next pipeline
+    ```
+  </Accordion>
+  <Accordion title="USB bandwidth">
+    High-resolution or high-FPS streams from multiple devices can saturate a USB host controller. Spread devices across separate USB root hubs (different PCIe lanes) when possible, or reduce resolution/FPS if you see dropped frames. You can query the physical port with `RS2_CAMERA_INFO_PHYSICAL_PORT`.
+  </Accordion>
+  <Accordion title="Software frame alignment">
+    If hardware sync is not available, you can align frames in software by matching timestamps. Each `rs2::frame` exposes `get_timestamp()` (in milliseconds) and `get_frame_metadata(RS2_FRAME_METADATA_SENSOR_TIMESTAMP)` for the hardware-domain timestamp. Buffer frames from all devices and pair them by closest timestamp.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Detecting hot-plug events
+
+`rs2::context` provides a callback you can register to be notified when devices are connected or disconnected at runtime.
+
+```cpp
+ctx.set_devices_changed_callback([](rs2::event_information& info)
+{
+    for (auto&& dev : info.get_new_devices())
+        std::cout << "Connected:    " << dev.get_info(RS2_CAMERA_INFO_SERIAL_NUMBER) << "\n";
+
+    // info.was_removed(dev) returns true if a previously seen device is gone
+});
+```
+
+<Warning>
+Device handles obtained before a disconnect event become invalid after the device is removed. Always check `info.was_removed(dev)` and stop the corresponding pipeline before accessing the device object again.
+</Warning>
+
+---
+
+## Stopping all pipelines
+
+Stop each pipeline individually. Order does not matter.
+
+```cpp
+for (auto&& pipe : pipelines)
+    pipe.stop();
+```

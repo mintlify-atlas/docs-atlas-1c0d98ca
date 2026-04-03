@@ -1,0 +1,163 @@
+---
+title: "RealSense Viewer"
+description: "Visualize depth and color streams, tune camera settings, record and play back data, and update firmware with the RealSense Viewer."
+---
+
+The RealSense Viewer (`rs-realsense-viewer`) is the flagship GUI tool for RealSense cameras. It provides access to most camera functionality through a cross-platform interface built on OpenGL, [GLFW](http://www.glfw.org/), and [Dear ImGui](https://github.com/ocornut/imgui), with no heavy dependencies required.
+
+## Launching the viewer
+
+<Tabs>
+  <Tab title="Linux">
+    ```bash
+    realsense-viewer
+    ```
+    Or if built from source:
+    ```bash
+    ./build/tools/realsense-viewer/realsense-viewer
+    ```
+  </Tab>
+  <Tab title="Windows">
+    Launch **Intel RealSense Viewer** from the Start menu, or run from a terminal:
+    ```bat
+    realsense-viewer.exe
+    ```
+  </Tab>
+  <Tab title="Command-line flags">
+    | Flag | Description |
+    |---|---|
+    | `--debug` | Turn on LibRS debug logs to the console, regardless of other settings |
+    | `--sw-only` | Show only software devices (playback, DDS, etc.) — excludes USB/HID hardware |
+  </Tab>
+</Tabs>
+
+<Note>
+  Binary packages for Windows and Linux are available on the [GitHub releases page](https://github.com/realsenseai/librealsense/releases). You can also build the viewer from source alongside the rest of the SDK.
+</Note>
+
+## Key features
+
+<CardGroup cols={2}>
+  <Card title="Multi-device streaming" icon="video">
+    Stream from multiple RealSense devices simultaneously, each in its own panel.
+  </Card>
+  <Card title="Point cloud explorer" icon="cube">
+    Visualize point cloud data in real time or export it to a file.
+  </Card>
+  <Card title="Record and playback" icon="circle-dot">
+    Record RealSense data to `.bag` files and play them back later, including offline analysis.
+  </Card>
+  <Card title="Camera controls" icon="sliders">
+    Access most sensor controls, including 3D-generation ASIC registers when available in Advanced Mode.
+  </Card>
+</CardGroup>
+
+## Stream panels
+
+When a RealSense device is connected, each available stream (Depth, Color, Infrared, IMU, etc.) appears as a toggle in the left-hand device panel. Click the toggle to start or stop that stream. Active streams render in resizable tiles in the main view area.
+
+The stream panel header shows:
+- Stream name and resolution
+- Current frame rate
+- A button to open per-stream controls
+
+## Camera controls and presets
+
+Camera options (exposure, gain, laser power, depth units, etc.) are available in the right-hand **Controls** panel while a stream is active.
+
+**Presets** allow saving and loading named configurations. The D400 Series ships with several built-in presets optimized for different use cases (Default, High Accuracy, High Density, Hand). Refer to the [D400 Series Visual Presets wiki page](https://github.com/realsenseai/librealsense/wiki/D400-Series-Visual-Presets) for details.
+
+### Advanced Mode
+
+Some controls — particularly the ASIC registers that govern the stereo depth pipeline — are only exposed in **Advanced Mode**.
+
+<Steps>
+  <Step title="Open the device panel">
+    Expand the connected device in the left panel by clicking its name.
+  </Step>
+  <Step title="Enable Advanced Mode">
+    Locate the **Advanced Mode** toggle and switch it on. The viewer will prompt you to confirm.
+  </Step>
+  <Step title="Persistent setting">
+    Advanced Mode is saved in the camera's flash memory. It remains enabled after resets and reconnects — you only need to enable it once.
+  </Step>
+</Steps>
+
+<Tip>
+  For detailed documentation on Advanced Mode options, see [D400 Advanced Mode](https://github.com/realsenseai/librealsense/blob/master/doc/rs400_advanced_mode.md).
+</Tip>
+
+## Recording streams
+
+<Steps>
+  <Step title="Start at least one stream">
+    Toggle on the streams you want to capture in the device panel.
+  </Step>
+  <Step title="Click the record button">
+    In the device panel toolbar, click the **Record** button (circular red icon). You will be prompted to choose a save location for the `.bag` file.
+  </Step>
+  <Step title="Stop recording">
+    Click **Stop Record** to finalize the file. The recording can be paused and resumed without creating a new file.
+  </Step>
+</Steps>
+
+<Note>
+  Recorded `.bag` files follow the ROS bag format and contain all active streams, camera intrinsics, and metadata. They can be inspected offline with the [ROS Bag Inspector](https://github.com/realsenseai/librealsense/tree/master/tools/rosbag-inspector) tool.
+</Note>
+
+## Playback
+
+<Steps>
+  <Step title="Open a bag file">
+    Go to **File → Load Recording** (or drag-and-drop a `.bag` file into the viewer window).
+  </Step>
+  <Step title="Control playback">
+    Use the **Play**, **Pause**, and seek bar in the playback toolbar to navigate through the recorded session. The viewer renders all streams that were recorded, as if a live camera were connected.
+  </Step>
+  <Step title="Adjust playback speed">
+    The playback device respects the original timestamps. Use the viewer controls to step through frames or seek to a specific time.
+  </Step>
+</Steps>
+
+## Firmware update via the viewer
+
+The RealSense Viewer can notify you of available firmware updates and apply them through a guided UI.
+
+### Update notifications
+
+The viewer checks for updates in two ways:
+
+| Trigger | Behavior |
+|---|---|
+| **Automatic** | When a new device is connected, the viewer queries a versions database and displays a notification if a newer firmware is available |
+| **Manual** | Click the **Check for updates** button in the device panel at any time |
+
+When an Internet connection is available, the viewer downloads the latest recommended version from Intel's online database. When offline, it falls back to a bundled recommended firmware version compiled into the library.
+
+<Warning>
+  Do not run `rs-fw-update` or any other application that uses the camera at the same time as the viewer's firmware update. Close all other RealSense applications before proceeding.
+</Warning>
+
+### Applying a firmware update through the viewer
+
+<Steps>
+  <Step title="Connect the camera">
+    Plug in the RealSense camera and wait for it to appear in the viewer's device list.
+  </Step>
+  <Step title="Dismiss any active streams">
+    Stop all active streams for the device you want to update.
+  </Step>
+  <Step title="Open the update notification or check manually">
+    If the viewer shows an update banner, click it. Otherwise, expand the device panel and click **Check for updates**.
+  </Step>
+  <Step title="Select the firmware file">
+    The viewer can download the recommended version automatically (when online), or you can provide a local `.bin` file obtained from the [Intel Download Center](https://downloadcenter.intel.com/download/28870/Latest-Firmware-for-Intel-RealSense-D400-Product-Family).
+  </Step>
+  <Step title="Apply the update">
+    Click **Update** and wait for the progress bar to reach 100%. Do not disconnect the camera during this step. The camera will reboot and reconnect automatically.
+  </Step>
+</Steps>
+
+<Note>
+  If the camera is in **recovery mode** (shown as `[0ADB] Intel RealSense D4XX Recovery` in the device list), the viewer will detect this state and guide you through a recovery flash. See [Firmware Update](/tools/firmware-update) for the CLI alternative.
+</Note>

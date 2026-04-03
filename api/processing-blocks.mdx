@@ -1,0 +1,567 @@
+---
+title: "Processing blocks"
+description: "Post-processing filter classes for depth enhancement, point cloud generation, frame alignment, and synchronization."
+---
+
+Processing blocks are composable units that consume frames and produce transformed frames. Filters form a pipeline: invoke a block with a frame and receive a processed result. All filter classes inherit from `rs2::filter`, which itself inherits from `rs2::processing_block` and `rs2::options`.
+
+<Note>
+  All processing blocks expose their parameters as `rs2_option` values via the `rs2::options` interface. Use `set_option()` and `get_option()` to adjust parameters at runtime without reconstructing the block.
+</Note>
+
+## rs2::processing_block
+
+```cpp
+class processing_block : public options
+```
+
+Base class for all processing blocks. Provides asynchronous frame invocation.
+
+### Constructor
+
+```cpp
+processing_block(std::shared_ptr<rs2_processing_block> block)
+
+template<class S>
+processing_block(S processing_function)
+```
+
+Create from a low-level block handle, or from a callback function with signature `void(rs2::frame, rs2::frame_source&)`.
+
+### invoke()
+
+```cpp
+void invoke(frame f) const
+```
+
+Submits a frame to the processing block asynchronously. The result is delivered to the callback registered with `start()`.
+
+<ParamField path="f" type="rs2::frame">
+  The frame to process.
+</ParamField>
+
+### start()
+
+```cpp
+template<class S>
+void start(S on_frame)
+```
+
+Registers the callback that receives processed frames.
+
+<ParamField path="on_frame" type="callable">
+  Callback accepting `rs2::frame`. Called for each processed output frame.
+</ParamField>
+
+### operator>>()
+
+```cpp
+template<class S>
+S& operator>>(S& on_frame)
+```
+
+Syntactic sugar for `start()`. Chains the output to a queue or callback using `>>`.
+
+### supports() / get_info()
+
+```cpp
+bool supports(rs2_camera_info info) const
+const char* get_info(rs2_camera_info info) const
+```
+
+Query metadata about the processing block itself.
+
+---
+
+## rs2::filter
+
+```cpp
+class filter : public processing_block, public filter_interface
+```
+
+Synchronous filter base class. Unlike `processing_block`, `filter::process()` blocks until a result is available and returns it directly.
+
+### process()
+
+```cpp
+rs2::frame process(rs2::frame frame) const override
+```
+
+Invokes the filter synchronously and returns the processed frame.
+
+<ParamField path="frame" type="rs2::frame">
+  The input frame to process.
+</ParamField>
+
+**Returns** `rs2::frame` — the processed output frame. Throws `std::runtime_error` on failure.
+
+```cpp
+rs2::decimation_filter dec;
+rs2::frame filtered = dec.process(depth_frame);
+```
+
+---
+
+## rs2::decimation_filter
+
+```cpp
+class decimation_filter : public filter
+```
+
+Reduces spatial resolution by downsampling using the median value within a kernel. Reduces noise and computation cost at the expense of image detail.
+
+### Constructors
+
+```cpp
+decimation_filter()
+decimation_filter(float magnitude)
+decimation_filter(filter f)
+```
+
+<ParamField path="magnitude" type="float">
+  Number of filter iterations (downsampling factor). Controls the kernel size. Configures `RS2_OPTION_FILTER_MAGNITUDE`.
+</ParamField>
+
+**Options:**
+
+| Option | Description |
+|---|---|
+| `RS2_OPTION_FILTER_MAGNITUDE` | Downsampling factor (number of iterations) |
+
+---
+
+## rs2::spatial_filter
+
+```cpp
+class spatial_filter : public filter
+```
+
+Edge-preserving spatial smoothing. Calculates a weighted average for each pixel based on its neighbors, within a depth gradient threshold.
+
+### Constructors
+
+```cpp
+spatial_filter()
+spatial_filter(float smooth_alpha, float smooth_delta,
+               float magnitude, float hole_fill)
+spatial_filter(filter f)
+```
+
+<ParamField path="smooth_alpha" type="float">
+  Weight of the current pixel in the smoothing calculation. Bounded within [25%, 100%]. Configures `RS2_OPTION_FILTER_SMOOTH_ALPHA`.
+</ParamField>
+
+<ParamField path="smooth_delta" type="float">
+  Depth gradient threshold in depth level units. Smoothing only occurs below this gradient, preserving edges. Configures `RS2_OPTION_FILTER_SMOOTH_DELTA`.
+</ParamField>
+
+<ParamField path="magnitude" type="float">
+  Number of filter iterations. Configures `RS2_OPTION_FILTER_MAGNITUDE`.
+</ParamField>
+
+<ParamField path="hole_fill" type="float">
+  In-place horizontal hole-filling mode applied during filter passes. Configures `RS2_OPTION_HOLES_FILL`.
+</ParamField>
+
+**Options:**
+
+| Option | Description |
+|---|---|
+| `RS2_OPTION_FILTER_SMOOTH_ALPHA` | Pixel weight for smoothing [25–100%] |
+| `RS2_OPTION_FILTER_SMOOTH_DELTA` | Depth gradient threshold |
+| `RS2_OPTION_FILTER_MAGNITUDE` | Filter iterations |
+| `RS2_OPTION_HOLES_FILL` | Hole-filling mode |
+
+---
+
+## rs2::temporal_filter
+
+```cpp
+class temporal_filter : public filter
+```
+
+Reduces temporal noise by blending frames over time using exponential moving average. A persistence control fills missing pixels with previously valid values.
+
+### Constructors
+
+```cpp
+temporal_filter()
+temporal_filter(float smooth_alpha, float smooth_delta,
+                int persistence_control)
+temporal_filter(filter f)
+```
+
+<ParamField path="smooth_alpha" type="float">
+  Weight of the current frame. Higher values weight recent frames more heavily. Configures `RS2_OPTION_FILTER_SMOOTH_ALPHA`.
+</ParamField>
+
+<ParamField path="smooth_delta" type="float">
+  Threshold for edge classification and preservation. Configures `RS2_OPTION_FILTER_SMOOTH_DELTA`.
+</ParamField>
+
+<ParamField path="persistence_control" type="int">
+  Controls when invalid pixels are filled from history. Configures `RS2_OPTION_HOLES_FILL`.
+
+  | Value | Behavior |
+  |---|---|
+  | 0 | Disabled — no hole filling |
+  | 1 | Valid in 8/8 frames |
+  | 2 | Valid in 2/last 3 frames |
+  | 3 | Valid in 2/last 4 frames |
+  | 4 | Valid in 2/last 8 frames |
+  | 5 | Valid in 1/last 2 frames |
+  | 6 | Valid in 1/last 5 frames |
+  | 7 | Valid in 1/last 8 frames |
+  | 8 | Persist indefinitely |
+</ParamField>
+
+**Options:**
+
+| Option | Description |
+|---|---|
+| `RS2_OPTION_FILTER_SMOOTH_ALPHA` | Current frame weight |
+| `RS2_OPTION_FILTER_SMOOTH_DELTA` | Edge preservation threshold |
+| `RS2_OPTION_HOLES_FILL` | Persistence control mode |
+
+---
+
+## rs2::hole_filling_filter
+
+```cpp
+class hole_filling_filter : public filter
+```
+
+Fills invalid (zero) depth pixels by sampling neighboring pixels according to a selected strategy.
+
+### Constructors
+
+```cpp
+hole_filling_filter()
+hole_filling_filter(int mode)
+hole_filling_filter(filter f)
+```
+
+<ParamField path="mode" type="int">
+  Filling strategy. Configures `RS2_OPTION_HOLES_FILL`.
+
+  | Value | Strategy |
+  |---|---|
+  | 0 | `fill_from_left` — use the left neighbor's value |
+  | 1 | `farest_from_around` — use the furthest neighboring pixel |
+  | 2 | `nearest_from_around` — use the closest neighboring pixel |
+</ParamField>
+
+---
+
+## rs2::colorizer
+
+```cpp
+class colorizer : public filter
+```
+
+Maps depth values to an RGB color image using a color scheme. Useful for visualization.
+
+### Constructors
+
+```cpp
+colorizer()
+colorizer(float color_scheme)
+```
+
+<ParamField path="color_scheme" type="float">
+  Selects the color mapping. Configures `RS2_OPTION_COLOR_SCHEME`.
+
+  | Value | Scheme |
+  |---|---|
+  | 0 | Jet |
+  | 1 | Classic |
+  | 2 | White to Black |
+  | 3 | Black to White |
+  | 4 | Bio |
+  | 5 | Cold |
+  | 6 | Warm |
+  | 7 | Quantized |
+  | 8 | Pattern |
+  | 9 | Hue |
+</ParamField>
+
+### colorize()
+
+```cpp
+video_frame colorize(frame depth) const
+```
+
+Processes a depth frame and returns an RGB visualization.
+
+<ParamField path="depth" type="rs2::frame">
+  The depth frame to colorize.
+</ParamField>
+
+**Returns** `rs2::video_frame` — RGB colorized image.
+
+---
+
+## rs2::align
+
+```cpp
+class align : public filter
+```
+
+Aligns frames from one stream to the perspective of another using depth data and camera calibration. The alignment direction is set at construction.
+
+### Constructor
+
+```cpp
+align(rs2_stream align_to)
+```
+
+<ParamField path="align_to" type="rs2_stream">
+  The target stream type to align to.
+  - To align color to depth: `align(RS2_STREAM_DEPTH)`
+  - To align depth to color: `align(RS2_STREAM_COLOR)`
+</ParamField>
+
+### process()
+
+```cpp
+frameset process(frameset frames)
+```
+
+Aligns all frames in the set to the target stream configured at construction.
+
+<ParamField path="frames" type="rs2::frameset">
+  A frameset containing at least one depth frame.
+</ParamField>
+
+**Returns** `rs2::frameset` — aligned frame set.
+
+---
+
+## rs2::pointcloud
+
+```cpp
+class pointcloud : public filter
+```
+
+Generates a 3D point cloud from a depth frame, with optional texture mapping from a color frame.
+
+### Constructors
+
+```cpp
+pointcloud()
+pointcloud(rs2_stream stream, int index = 0)
+```
+
+<ParamField path="stream" type="rs2_stream">
+  Stream type to use for texture coordinates. Sets `RS2_OPTION_STREAM_FILTER`.
+</ParamField>
+
+<ParamField path="index" type="int" default="0">
+  Stream index for texture mapping. Sets `RS2_OPTION_STREAM_INDEX_FILTER`.
+</ParamField>
+
+### calculate()
+
+```cpp
+points calculate(frame depth) const
+```
+
+Generates the point cloud from a depth frame.
+
+<ParamField path="depth" type="rs2::frame">
+  The depth frame to project into 3D.
+</ParamField>
+
+**Returns** `rs2::points` — 3D point cloud with vertex and texture coordinate arrays.
+
+### map_to()
+
+```cpp
+void map_to(frame mapped)
+```
+
+Maps a color or other frame as the texture source for subsequent `calculate()` calls. Updates `RS2_OPTION_STREAM_FILTER`, `RS2_OPTION_STREAM_FORMAT_FILTER`, and `RS2_OPTION_STREAM_INDEX_FILTER` from the frame's profile.
+
+<ParamField path="mapped" type="rs2::frame">
+  The frame to use as texture (typically a color frame).
+</ParamField>
+
+---
+
+## rs2::syncer
+
+```cpp
+class syncer
+```
+
+Synchronizes frames from different streams into coherent time-matched sets. Useful when receiving frames through sensor callbacks rather than the pipeline.
+
+### Constructor
+
+```cpp
+syncer(int queue_size = 1)
+```
+
+<ParamField path="queue_size" type="int" default="1">
+  Internal queue capacity for synchronized frame sets.
+</ParamField>
+
+### wait_for_frames()
+
+```cpp
+frameset wait_for_frames(unsigned int timeout_ms = 5000) const
+```
+
+Blocks until a coherent set of frames is available.
+
+<ParamField path="timeout_ms" type="unsigned int" default="5000">
+  Maximum wait time in milliseconds before throwing.
+</ParamField>
+
+**Returns** `rs2::frameset` — synchronized frame set.
+
+### poll_for_frames()
+
+```cpp
+bool poll_for_frames(frameset* fs) const
+```
+
+Non-blocking check for a synchronized frame set.
+
+<ParamField path="fs" type="rs2::frameset*">
+  Output parameter receiving the frame set if available.
+</ParamField>
+
+**Returns** `bool` — `true` if a new synchronized set was written to `fs`.
+
+### try_wait_for_frames()
+
+```cpp
+bool try_wait_for_frames(frameset* fs, unsigned int timeout_ms = 5000) const
+```
+
+Waits up to `timeout_ms` for a synchronized frame set. Returns `false` instead of throwing on timeout.
+
+### operator()
+
+```cpp
+void operator()(frame f) const
+```
+
+Enqueues a frame for synchronization. Pass this syncer as a sensor `start()` callback.
+
+```cpp
+rs2::syncer sync;
+depth_sensor.start(sync);
+color_sensor.start(sync);
+
+while (true) {
+    rs2::frameset frames = sync.wait_for_frames();
+}
+```
+
+---
+
+## Additional filters
+
+<AccordionGroup>
+
+<Accordion title="rs2::disparity_transform">
+
+```cpp
+class disparity_transform : public filter
+```
+
+Converts between depth and disparity representations.
+
+```cpp
+disparity_transform(bool transform_to_disparity = true)
+```
+
+<ParamField path="transform_to_disparity" type="bool" default="true">
+  `true` converts depth → disparity. `false` converts disparity → depth.
+</ParamField>
+
+</Accordion>
+
+<Accordion title="rs2::threshold_filter">
+
+```cpp
+class threshold_filter : public filter
+```
+
+Filters out depth values outside a specified range.
+
+```cpp
+threshold_filter(float min_dist = 0.15f, float max_dist = 4.f)
+```
+
+| Option | Description |
+|---|---|
+| `RS2_OPTION_MIN_DISTANCE` | Minimum depth in meters |
+| `RS2_OPTION_MAX_DISTANCE` | Maximum depth in meters |
+
+</Accordion>
+
+<Accordion title="rs2::hdr_merge">
+
+```cpp
+class hdr_merge : public filter
+```
+
+Merges depth frames with different sub-preset sequence IDs to produce HDR depth output.
+
+```cpp
+hdr_merge()
+```
+
+</Accordion>
+
+</AccordionGroup>
+
+---
+
+## Usage example
+
+```cpp
+#include <librealsense2/rs.hpp>
+
+int main() {
+    rs2::pipeline pipe;
+    pipe.start();
+
+    // Set up the processing pipeline
+    rs2::decimation_filter dec(2);           // 2x downsampling
+    rs2::spatial_filter spat(0.5f, 20, 2, 0);
+    rs2::temporal_filter temp(0.4f, 20, 3);
+    rs2::colorizer color;
+    rs2::pointcloud pc;
+    rs2::align align_to_color(RS2_STREAM_COLOR);
+
+    while (true) {
+        rs2::frameset frames = pipe.wait_for_frames();
+
+        // Align depth to color perspective
+        rs2::frameset aligned = align_to_color.process(frames);
+
+        rs2::depth_frame depth = aligned.get_depth_frame();
+        rs2::video_frame clr   = aligned.get_color_frame();
+
+        // Chain depth filters
+        rs2::frame filtered = dec.process(depth);
+        filtered = spat.process(filtered);
+        filtered = temp.process(filtered);
+
+        // Colorize for visualization
+        rs2::video_frame depth_vis = color.colorize(filtered);
+
+        // Generate point cloud with color texture
+        pc.map_to(clr);
+        rs2::points pts = pc.calculate(filtered);
+        pts.export_to_ply("output.ply", clr);
+    }
+
+    pipe.stop();
+    return 0;
+}
+```

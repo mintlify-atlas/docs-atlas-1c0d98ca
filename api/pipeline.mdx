@@ -1,0 +1,403 @@
+---
+title: "rs2::pipeline"
+description: "High-level API for configuring and streaming from RealSense cameras. Abstracts camera configuration, streaming, and computer vision module management."
+---
+
+The pipeline is the primary entry point for most RealSense applications. It manages device selection, stream configuration, and frame delivery, letting you focus on processing data rather than managing hardware.
+
+<Note>
+  Starting the pipeline is only possible when it is not already started. Calling `start()` on an already-running pipeline throws an exception.
+</Note>
+
+## rs2::pipeline
+
+```cpp
+class pipeline
+```
+
+Simplifies interaction with RealSense devices by abstracting camera configuration, streaming, and processing block threading.
+
+### Constructor
+
+```cpp
+pipeline(context ctx = context())
+```
+
+Creates a pipeline for processing data from a single device.
+
+<ParamField path="ctx" type="rs2::context" default="context()">
+  Application-allocated context. Uses the platform context by default. Provide a custom context for playback or testing scenarios.
+</ParamField>
+
+### start()
+
+<CodeGroup>
+
+```cpp Default configuration
+pipeline_profile start()
+```
+
+```cpp With config
+pipeline_profile start(const config& config)
+```
+
+```cpp With callback
+template<class S>
+pipeline_profile start(S callback)
+```
+
+```cpp With config and callback
+template<class S>
+pipeline_profile start(const config& config, S callback)
+```
+
+</CodeGroup>
+
+Starts the pipeline streaming loop.
+
+<ParamField path="config" type="rs2::config">
+  Requested stream and device filters. When omitted, uses default device and stream configuration.
+</ParamField>
+
+<ParamField path="callback" type="callable">
+  Frame callback accepting `rs2::frame`. When provided, `wait_for_frames()` and `poll_for_frames()` will throw — frames are delivered exclusively via the callback.
+</ParamField>
+
+**Returns** `rs2::pipeline_profile` — the active device and stream profile successfully configured on the device.
+
+<Warning>
+  When starting with a callback, calling `wait_for_frames()` or `poll_for_frames()` will throw an exception.
+</Warning>
+
+### stop()
+
+```cpp
+void stop()
+```
+
+Stops the pipeline streaming loop, releases the streaming device, and frees device resources. Raises an exception if the pipeline has not been started.
+
+### wait_for_frames()
+
+```cpp
+frameset wait_for_frames(unsigned int timeout_ms = RS2_DEFAULT_TIMEOUT) const
+```
+
+Blocks the calling thread until a new synchronized set of frames is available, then returns it. Frames produced while this function was not being called are dropped.
+
+<ParamField path="timeout_ms" type="unsigned int" default="RS2_DEFAULT_TIMEOUT">
+  Maximum time in milliseconds to wait before throwing an exception.
+</ParamField>
+
+**Returns** `rs2::frameset` — a time-synchronized set of frames, one per active stream.
+
+<Tip>
+  Call `wait_for_frames()` as fast as the device frame rate to avoid dropped frames. To defer processing, call `keep()` on frames you want to hold past the next call.
+</Tip>
+
+### poll_for_frames()
+
+```cpp
+bool poll_for_frames(frameset* f) const
+```
+
+Non-blocking check for a new synchronized frame set. Returns immediately with the latest undelivered set if available, or returns `false` if none is ready. Frames produced in the interim are dropped.
+
+<ParamField path="f" type="rs2::frameset*">
+  Output parameter. Receives the new frame set when one is available. Must not be null.
+</ParamField>
+
+**Returns** `bool` — `true` if a new frame set was written to `f`, `false` otherwise.
+
+### try_wait_for_frames()
+
+```cpp
+bool try_wait_for_frames(frameset* f, unsigned int timeout_ms = RS2_DEFAULT_TIMEOUT) const
+```
+
+Waits up to `timeout_ms` for a new frame set. Returns `false` instead of throwing on timeout.
+
+<ParamField path="f" type="rs2::frameset*">
+  Output parameter. Receives the new frame set on success. Must not be null.
+</ParamField>
+
+<ParamField path="timeout_ms" type="unsigned int" default="RS2_DEFAULT_TIMEOUT">
+  Maximum wait time in milliseconds.
+</ParamField>
+
+**Returns** `bool` — `true` if a frame set was received, `false` on timeout.
+
+### get_active_profile()
+
+```cpp
+pipeline_profile get_active_profile() const
+```
+
+Returns the currently active device and stream profile. Only valid between `start()` and `stop()`.
+
+**Returns** `rs2::pipeline_profile` — the profile configured on the streaming device at `start()`.
+
+### set_device()
+
+```cpp
+void set_device(rs2::device* device)
+```
+
+Assigns a specific device to the pipeline. Useful for setting controls that cannot be changed while streaming.
+
+<ParamField path="device" type="rs2::device*">
+  The device to use in the pipeline.
+</ParamField>
+
+---
+
+## rs2::pipeline_profile
+
+```cpp
+class pipeline_profile
+```
+
+Represents the device and stream selection that the pipeline is configured with. Returned by `start()` and `get_active_profile()`.
+
+### get_streams()
+
+```cpp
+std::vector<stream_profile> get_streams() const
+```
+
+Returns all stream profiles enabled in this pipeline profile.
+
+**Returns** `std::vector<rs2::stream_profile>` — the active stream profiles.
+
+### get_stream()
+
+```cpp
+stream_profile get_stream(rs2_stream stream_type, int stream_index = -1) const
+```
+
+Returns the first matching stream profile for the given stream type and optional index.
+
+<ParamField path="stream_type" type="rs2_stream">
+  The stream type to look up (e.g., `RS2_STREAM_DEPTH`, `RS2_STREAM_COLOR`).
+</ParamField>
+
+<ParamField path="stream_index" type="int" default="-1">
+  Stream index for disambiguating multiple streams of the same type. `-1` matches any index.
+</ParamField>
+
+**Returns** `rs2::stream_profile` — the first matching profile. Throws `std::runtime_error` if not found.
+
+### get_device()
+
+```cpp
+device get_device() const
+```
+
+Returns the device used by the pipeline. Calling device API functions that control streams or activation state while the pipeline is running may cause undefined behavior.
+
+**Returns** `rs2::device` — the pipeline's streaming device.
+
+---
+
+## rs2::config
+
+```cpp
+class config
+```
+
+Optional configuration object for filtering the pipeline's device and stream selection. Accumulates `enable_stream()` and other requests until `resolve()` or `start()` is called.
+
+### Constructor
+
+```cpp
+config()
+```
+
+Creates a default config with no filters applied.
+
+### enable_stream() overloads
+
+<CodeGroup>
+
+```cpp Full specification
+void enable_stream(rs2_stream stream_type, int stream_index,
+                   int width, int height,
+                   rs2_format format = RS2_FORMAT_ANY,
+                   int framerate = 0)
+```
+
+```cpp Stream type and index only
+void enable_stream(rs2_stream stream_type, int stream_index = -1)
+```
+
+```cpp Stream type with resolution
+void enable_stream(rs2_stream stream_type, int width, int height,
+                   rs2_format format = RS2_FORMAT_ANY,
+                   int framerate = 0)
+```
+
+```cpp Stream type with format
+void enable_stream(rs2_stream stream_type, rs2_format format,
+                   int framerate = 0)
+```
+
+```cpp Stream type, index, and format
+void enable_stream(rs2_stream stream_type, int stream_index,
+                   rs2_format format, int framerate = 0)
+```
+
+</CodeGroup>
+
+Requests a specific stream. Multiple calls for the same stream type override each other; the last call wins. Use `0` for width/height and `RS2_FORMAT_ANY` for format to indicate "don't care."
+
+<ParamField path="stream_type" type="rs2_stream">
+  Stream type to enable (e.g., `RS2_STREAM_DEPTH`, `RS2_STREAM_COLOR`, `RS2_STREAM_INFRARED`).
+</ParamField>
+
+<ParamField path="stream_index" type="int" default="-1">
+  Index for multiple streams of the same type. `-1` means any.
+</ParamField>
+
+<ParamField path="width" type="int" default="0">
+  Image width in pixels. `0` means any.
+</ParamField>
+
+<ParamField path="height" type="int" default="0">
+  Image height in pixels. `0` means any.
+</ParamField>
+
+<ParamField path="format" type="rs2_format" default="RS2_FORMAT_ANY">
+  Pixel format for image streams, or data type for other streams.
+</ParamField>
+
+<ParamField path="framerate" type="int" default="0">
+  Frames per second. `0` means any.
+</ParamField>
+
+### enable_all_streams()
+
+```cpp
+void enable_all_streams()
+```
+
+Enables all raw streams provided by the selected device. The list of streams is device-dependent.
+
+### enable_device()
+
+```cpp
+void enable_device(const std::string& serial)
+```
+
+Selects a specific device by serial number. Required if you need to configure device or sensor settings before `start()`.
+
+<ParamField path="serial" type="const std::string&">
+  Device serial number as returned by `RS2_CAMERA_INFO_SERIAL_NUMBER`.
+</ParamField>
+
+### enable_device_from_file()
+
+```cpp
+void enable_device_from_file(const std::string& file_name, bool repeat_playback = true)
+```
+
+Configures the pipeline to use a recorded `.bag` file as the device source. Cannot be combined with `enable_record_to_file()`.
+
+<ParamField path="file_name" type="const std::string&">
+  Path to the playback file.
+</ParamField>
+
+<ParamField path="repeat_playback" type="bool" default="true">
+  Whether to loop playback when the file ends.
+</ParamField>
+
+### enable_record_to_file()
+
+```cpp
+void enable_record_to_file(const std::string& file_name)
+```
+
+Requires that the resolved device record its output to a `.bag` file. Cannot be combined with `enable_device_from_file()`.
+
+<ParamField path="file_name" type="const std::string&">
+  Path where the recording will be saved.
+</ParamField>
+
+### disable_stream()
+
+```cpp
+void disable_stream(rs2_stream stream, int index = -1)
+```
+
+Removes any filter on the given stream type, clearing previous `enable_stream()` requests for it. The stream may still be enabled by pipeline internal modules.
+
+<ParamField path="stream" type="rs2_stream">
+  The stream type to clear.
+</ParamField>
+
+<ParamField path="index" type="int" default="-1">
+  Stream index to clear. `-1` clears all indexes for the stream type.
+</ParamField>
+
+### disable_all_streams()
+
+```cpp
+void disable_all_streams()
+```
+
+Removes all stream filters set by `enable_stream()` calls.
+
+### resolve()
+
+```cpp
+pipeline_profile resolve(std::shared_ptr<rs2_pipeline> p) const
+```
+
+Resolves the config against the available devices and pipeline requirements. Returns the matching profile without activating the device. Useful for inspecting the selected device before `start()`.
+
+<ParamField path="p" type="std::shared_ptr<rs2_pipeline>">
+  The pipeline to resolve against.
+</ParamField>
+
+**Returns** `rs2::pipeline_profile` — matching device and stream configuration. Throws on conflict or no available device.
+
+### can_resolve()
+
+```cpp
+bool can_resolve(std::shared_ptr<rs2_pipeline> p) const
+```
+
+Checks whether `resolve()` would succeed without throwing.
+
+<ParamField path="p" type="std::shared_ptr<rs2_pipeline>">
+  The pipeline to test against.
+</ParamField>
+
+**Returns** `bool` — `true` if a valid configuration exists, `false` otherwise.
+
+---
+
+## Usage example
+
+```cpp
+#include <librealsense2/rs.hpp>
+
+int main() {
+    rs2::pipeline pipe;
+
+    rs2::config cfg;
+    cfg.enable_stream(RS2_STREAM_DEPTH, 640, 480, RS2_FORMAT_Z16, 30);
+    cfg.enable_stream(RS2_STREAM_COLOR, 640, 480, RS2_FORMAT_BGR8, 30);
+
+    rs2::pipeline_profile profile = pipe.start(cfg);
+
+    while (true) {
+        rs2::frameset frames = pipe.wait_for_frames();
+        rs2::depth_frame depth = frames.get_depth_frame();
+        rs2::video_frame color = frames.get_color_frame();
+        // process frames...
+    }
+
+    pipe.stop();
+    return 0;
+}
+```
